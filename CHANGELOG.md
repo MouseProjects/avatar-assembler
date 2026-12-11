@@ -3,6 +3,14 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.3.1] - 2026-12-11
+
+### Added
+- **Bone budget per rank**: when a ranked scene has more bones than the rank allows, bones are merged into their
+  parents at upload with AAO Merge Bone, which moves their weights onto the parent so the mesh still deforms.
+  Only the ranked scenes; the Full scene keeps every bone. Never merged: humanoid bones (full body, finger and eye
+  tracking) and their parents, bones PhysBones still move, bones animations move (expressions, toggles), bones that
+  constraints, contacts or Modular Avatar point at, and outfit bones that Modular Avatar joins onto the body.
 ## [1.3.0] - 2026-12-11
 
 ### Added
