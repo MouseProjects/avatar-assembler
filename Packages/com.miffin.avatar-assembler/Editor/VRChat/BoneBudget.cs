@@ -14,7 +14,8 @@ namespace Miffin.AvatarAssembler.VRChat
     /// Never merged: humanoid bones (VRChat's full body, finger and eye tracking use them) and their parents,
     /// bones that still have PhysBones moving them, bones any component points at (constraints, contacts,
     /// Modular Avatar, eye look), bones that animations move, and bones with components on them.
-    /// The leaves furthest from the root go first (hair and skirt tips, end bones, twist and helper bones).
+    /// Bones nothing moves go first (lossless); if that is not enough, bones that animations only pose go too,
+    /// furthest from the root first, and those poses are dropped in that scene. Scale and on/off toggles are kept.
     /// </summary>
     public class BoneBudget : IAvatarPostProcessor
     {
@@ -100,25 +101,42 @@ namespace Miffin.AvatarAssembler.VRChat
                     else if (o is RuntimeAnimatorController rac) controllers.Add(rac);
                 }
             }
+            // Bones that animations only pose (rotate or move): merging them drops that pose in this scene.
+            // Bones whose scale or on/off state is animated (toggles that hide things) are never merged.
+            var posedNames = new HashSet<string>();
             foreach (var rac in controllers)
                 foreach (var clip in rac.animationClips)
                 {
                     if (clip == null) continue;
                     foreach (var binding in AnimationUtility.GetCurveBindings(clip).Concat(AnimationUtility.GetObjectReferenceCurveBindings(clip)))
-                        if (!string.IsNullOrEmpty(binding.path)) animatedNames.Add(binding.path.Split('/').Last());
+                    {
+                        if (string.IsNullOrEmpty(binding.path)) continue;
+                        var name = binding.path.Split('/').Last();
+                        if (binding.type == typeof(Transform) && IsPose(binding.propertyName)) posedNames.Add(name);
+                        else animatedNames.Add(name);
+                    }
                 }
 
-            // A bone can go only if nothing under it (or itself) is protected.
-            var blocked = new HashSet<Transform>();
-            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+            // Pass 1: bones nothing moves on their own (no PhysBone, no animation). They never move relative to
+            // their parent, so merging them changes nothing you can see. All of them go.
+            var blocked = Blocked(root, t => protectedSet.Contains(t) || animatedNames.Contains(t.name) || posedNames.Contains(t.name));
+            var picked = used.Where(t => t != null && !blocked.Contains(t) && t.IsChildOf(root)).ToList();
+            var remaining = used.Count - picked.Count;
+
+            // Pass 2: still over the limit, so drop animation poses on bones (tail and ear poses in expressions,
+            // for example), furthest from the root first. Humanoid, PhysBone and toggled bones stay.
+            var posed = 0;
+            if (remaining > b.bones)
             {
-                if (!protectedSet.Contains(t) && !animatedNames.Contains(t.name)) continue;
-                for (var p = t; p != null; p = p.parent) if (!blocked.Add(p)) break;
+                var blockedHard = Blocked(root, t => protectedSet.Contains(t) || animatedNames.Contains(t.name));
+                var extra = used.Where(t => t != null && !blockedHard.Contains(t) && t.IsChildOf(root) && !picked.Contains(t))
+                    .OrderByDescending(Depth).ThenBy(t => t.name)
+                    .Take(remaining - b.bones + Margin).ToList();
+                posed = extra.Count;
+                picked.AddRange(extra);
+                remaining -= extra.Count;
             }
 
-            var picked = used.Where(t => t != null && !blocked.Contains(t) && t.IsChildOf(root))
-                .OrderByDescending(Depth).ThenBy(t => t.name)
-                .Take(need).ToList();
             foreach (var t in picked)
             {
                 var comp = t.gameObject.AddComponent(mergeType);
@@ -127,13 +145,27 @@ namespace Miffin.AvatarAssembler.VRChat
                 if (avoid != null) { avoid.boolValue = true; so.ApplyModifiedPropertiesWithoutUndo(); }
             }
 
-            var after = used.Count - picked.Count;
-            ctx.result.Add(after <= b.bones ? CheckSeverity.Ok : CheckSeverity.Warning,
+            ctx.result.Add(remaining <= b.bones ? CheckSeverity.Ok : CheckSeverity.Warning,
                 $"{b.name} bone budget: {picked.Count} bone(s) merged into their parents at upload, weights moved with them " +
-                $"({used.Count} -> about {after}, limit {b.bones}). Humanoid and tracking bones kept." +
-                (after > b.bones ? " The rest are humanoid, animated or PhysBone bones, which are kept so tracking and animations still work." : ""));
+                $"({used.Count} -> about {remaining}, limit {b.bones}). Humanoid and tracking bones kept." +
+                (posed > 0 ? $" {posed} of them were posed by animations (for example tails in expressions); those poses are dropped in this scene only." : "") +
+                (remaining > b.bones ? " The rest are humanoid, PhysBone or toggled bones, which are kept so tracking and toggles still work." : ""));
         }
 
+        private static bool IsPose(string property) =>
+            property.StartsWith("m_LocalRotation") || property.StartsWith("localEulerAngles") || property.StartsWith("m_LocalPosition");
+
+        /// <summary>Every bone that is, or has under it, a bone that must stay.</summary>
+        private static HashSet<Transform> Blocked(Transform root, Func<Transform, bool> keep)
+        {
+            var blocked = new HashSet<Transform>();
+            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (!keep(t)) continue;
+                for (var p = t; p != null; p = p.parent) if (!blocked.Add(p)) break;
+            }
+            return blocked;
+        }
         private static bool IsEditorOnly(Transform t)
         {
             for (; t != null; t = t.parent)

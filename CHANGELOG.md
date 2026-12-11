@@ -3,6 +3,14 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.3.2] - 2026-12-11
+
+### Changed
+- **Bone budget, two passes.** Pass 1 merges every bone nothing moves (no PhysBone, no animation), which looks
+  exactly the same. If a ranked scene is still over its bone limit, pass 2 also merges bones that animations only
+  pose (for example tails in facial expressions), furthest from the root first, and those poses are dropped in that
+  scene only. Humanoid, PhysBone and toggled (scale or on/off) bones are never merged. Works for any avatar.
+  Kaguya's Good scene now measures Good (143 bones), and Excellent drops from 148 to 79 bones.
 ## [1.3.1] - 2026-12-11
 
 ### Added
