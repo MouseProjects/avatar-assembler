@@ -54,6 +54,9 @@ namespace Miffin.AvatarAssembler
 
         public List<KnownBase> knownBases = DefaultBases();
 
+        [Tooltip("What the PC VRChat target does with materials whose shader is missing, or with all materials.")]
+        public PcShaderMode pcShaderMode = PcShaderMode.PoiyomiForMissing;
+
         public static string DataFolder
         {
             get
@@ -138,6 +141,7 @@ namespace Miffin.AvatarAssembler
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Output", EditorStyles.boldLabel);
             EditorGUILayout.PropertyField(_so.FindProperty("outputFolder"));
+            EditorGUILayout.PropertyField(_so.FindProperty("pcShaderMode"), new GUIContent("PC shaders"));
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Base bodies used for type guessing", EditorStyles.boldLabel);

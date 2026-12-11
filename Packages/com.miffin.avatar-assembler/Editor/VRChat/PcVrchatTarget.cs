@@ -25,6 +25,7 @@ namespace Miffin.AvatarAssembler.VRChat
             var root = TargetSceneUtility.CreateTargetScene(recipe, this, result);
             if (root == null) return result;
 
+            ShaderFallback.Apply(root, TargetSceneUtility.RecipeFolder(recipe), AssemblerSettings.instance.pcShaderMode, result);
             Check(root, result);
             TargetSceneUtility.SaveActiveScene(result);
             result.success = !result.checks.Any(c => c.severity == CheckSeverity.Error);
