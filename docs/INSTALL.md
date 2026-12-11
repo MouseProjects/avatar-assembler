@@ -1,0 +1,124 @@
+﻿# Installing Miffin's Avatar Mouseembler
+
+This guide takes you from a fresh Windows PC to your first avatar uploaded to VRChat.
+Setup takes about 10 minutes of your time, plus download time for Unity (several GB).
+
+## What you need
+
+- Windows 10 or 11, 64-bit.
+- About 15 GB of free disk space for Unity, plus room for your projects (each avatar project is 2 to 10 GB).
+- An internet connection for the first setup and for each new project (packages are downloaded and kept for reuse).
+- A free **Unity account** (<https://id.unity.com>). Unity needs it for its free Personal licence.
+- A **VRChat account** that can upload avatars. New accounts need to reach the "New User" trust rank first.
+- Your avatar packages: the base avatar and its outfits as `.unitypackage` or `.zip` files, in one folder
+  (subfolders are fine). Shader packages such as Poiyomi or lilToon if your avatar uses them.
+
+You do **not** need ALCOM or the VRChat Creator Companion.
+
+## 1. Install Mouseembler
+
+1. Open [Releases](https://github.com/MouseProjects/avatar-assembler/releases) and download the newest
+   `MouseemblerSetup-x.y.z.exe`.
+2. Run it. Windows SmartScreen may say "Windows protected your PC", because the installer is not code-signed.
+   Click **More info**, then **Run anyway**.
+3. In the installer:
+   - Tick **Add a shortcut to the desktop** if you want one.
+   - Leave **Check for new versions automatically** ticked if you want to be told about updates.
+4. Click **Install**. No administrator rights are needed. Mouseembler installs for your Windows user into
+   `%LOCALAPPDATA%\Programs\Mouseembler`.
+
+Afterwards you can find it by typing **Mouseembler** in the Windows search or Start menu.
+
+## 2. First-start setup
+
+The first time Mouseembler starts, a setup window walks you through five steps.
+
+1. **Welcome.** What you need (see above).
+2. **Platforms.** VRChat PC is always on. Tick **VRChat Quest / Android** if you also make Quest avatars: Unity's
+   Android support (about 3 GB extra) is installed with Unity. ChilloutVR comes in a later version.
+3. **Unity.** Mouseembler looks for Unity **2022.3.22f1**, the version VRChat uses.
+   - **Found:** nothing to do.
+   - **Not found but you have it:** click **Browse…** and pick its `Unity.exe`, usually in
+     `C:\Program Files\Unity\Hub\Editor\2022.3.22f1\Editor\Unity.exe`.
+   - **Not installed:** click **Install Unity automatically**. Mouseembler downloads Unity Hub if needed
+     (Windows asks for permission once; click **Yes**) and then installs Unity 2022.3.22f1 through it.
+     The status line shows progress. This can take 20 to 60 minutes.
+   - Then do the **Unity licence** step below before your first build.
+4. **Folders.** Where new Unity projects go (pick a drive with plenty of space), and any shader packages to
+   import into every project. Both can be changed later in Settings.
+5. **Updates.** Whether to check for new versions when Mouseembler starts.
+
+Click **Finish**. You can run the setup again any time from **Settings > Run setup again**.
+
+### The Unity licence (needed once)
+
+Unity will not run without a licence, and Mouseembler runs Unity in the background, so do this once before
+your first build:
+
+1. Click **Open Unity Hub to sign in** in the setup (or **Settings > Open Unity Hub**).
+2. Sign in with your Unity account, or create one.
+3. If Unity Hub asks about a licence, choose **Get a free Personal licence**. Otherwise open the cog
+   (**Preferences**) > **Licenses** > **Add** > **Get a free personal license**.
+4. Close Unity Hub. The Unity line in Mouseembler's setup or Settings now says **Licence found**.
+
+If a build stops with "Unity has no active licence", repeat these steps. Unity sometimes asks you to sign in
+again after a few months.
+
+## 3. Build your first avatar
+
+1. In the main window, click **Browse…** next to **Avatar assets folder** and pick the folder with your
+   avatar's packages.
+2. Check the **Project name** (it is made from the folder name).
+3. Optional:
+   - **Outfit for the Excellent and Good scenes**: the outfit those scenes wear, or **All outfits** for a folder
+     per outfit with every rank.
+   - **Set up face and eye tracking**: only does something if the avatar has face tracking blendshapes.
+   - **Combined outfits**: tick 2 or 3 outfits to put on one avatar, and the rank to aim for.
+4. Click **Build avatar project**. The progress bar and the line under it show what is happening. A first
+   build takes 10 to 40 minutes depending on the avatar; Unity runs hidden in the background.
+5. When it finishes, the bar shows **Opening the project in Unity…** until Unity's window appears.
+
+## 4. Upload to VRChat
+
+1. In Unity, open a scene from the avatar's folder. The names end in the rank, for example `Karin_PC_Good`.
+2. Open **VRChat SDK > Show Control Panel** and log in with your VRChat account (and its two-factor code
+   if you use one).
+3. On the **Builder** tab, select the avatar, give it a name and a thumbnail, tick the copyright box and click
+   **Build and Publish**.
+
+The report at `<project>\AvatarAssembler\report.txt` lists the rank each scene actually reached.
+
+## Settings
+
+Open **Settings** at the top right of the main window. Changes are saved as you make them.
+
+- **Appearance**: Same as Windows, Light or Dark.
+- **Updates**: tick to check for new versions automatically, or click **Check now**.
+- **Unity**: the Unity.exe in use, **Browse…**, **Find again**, **Install Unity** and **Open Unity Hub**.
+- **Projects folder** and **Shaders** imported into every project.
+- **Platforms**, and **Run setup again**.
+
+## Updates
+
+With automatic checks on, Mouseembler looks at GitHub Releases when it starts. If there is a newer version it
+shows what changed and asks: **Yes** downloads and installs it and restarts Mouseembler, **No** skips that
+version, **Cancel** asks again next time. Projects you already made are not changed by an update, because each
+project keeps its own copy of the Mouseembler Unity package.
+
+## Uninstall
+
+Windows **Settings > Apps > Installed apps > Miffin's Avatar Mouseembler > Uninstall**. Your projects, settings
+(`%APPDATA%\Mouseembler`) and downloaded packages (`%LOCALAPPDATA%\Mouseembler`) are kept; delete those folders
+by hand if you want them gone.
+
+## Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| "Unity 2022.3.22f1 was not found" | Settings > Unity: **Browse…** to its Unity.exe, or **Install Unity**. Other Unity versions do not work with VRChat. |
+| Build stops with a licence message | Do the Unity licence steps above. |
+| "Could not download the … package list" | Check your internet connection. After one successful build, the saved package lists are used when offline. |
+| Install Unity seems stuck | Unity is several GB. The status line updates as Unity Hub reports progress. Its log is `%LOCALAPPDATA%\Mouseembler\unity-install.log`. |
+| A scene did not reach the rank | VRChat counts every mesh and material, including hidden outfits. The report says what is over the limit. |
+| Windows SmartScreen blocks the installer | Click **More info > Run anyway**. |
+| Something else failed | The log in the main window says why. Unity's own logs are in `<project>\Logs`. |

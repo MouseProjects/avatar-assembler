@@ -1,18 +1,45 @@
-# avatar-assembler
+﻿# Miffin's Avatar Mouseembler
 
-Unity editor tool that assembles avatar bases, outfits and accessories (mostly from Booth)
-into finished avatars for VRChat and ChilloutVR, with a separate scene per target
-(PC VRChat, Quest VRChat, VRM, ChilloutVR).
+Turns a folder of avatar packages (a base avatar from Booth and the outfits and accessories made for it)
+into a finished Unity project for VRChat: one ready-to-upload scene for each VRChat performance rank
+(Excellent, Good, Medium, Poor and the full avatar), optimised and measured with the VRChat SDK.
 
-The package lives in [`Packages/com.miffin.avatar-assembler`](Packages/com.miffin.avatar-assembler).
+- **Download:** the newest `MouseemblerSetup-x.y.z.exe` from [Releases](https://github.com/MouseProjects/avatar-assembler/releases).
+  Every version is listed there.
+- **How to install and set up:** [docs/INSTALL.md](docs/INSTALL.md) (Unity, the Unity licence, VRChat login).
+- **What changed in each version:** [CHANGELOG.md](CHANGELOG.md).
+
+You do not need ALCOM or the VRChat Creator Companion. Mouseembler downloads the VRChat SDK, Modular Avatar,
+AAO Avatar Optimizer and Meshia from their own package repositories, and can install Unity for you.
+
+## What it does
+
+1. Makes a new Unity project in your projects folder.
+2. Adds the VRChat Avatars SDK, Modular Avatar, NDMF, AAO Avatar Optimizer and Meshia.
+3. Imports your shaders (for example Poiyomi), the newest version of the base, and every outfit and accessory for it.
+4. Builds one scene per performance rank, plus optional extras:
+   - a chosen outfit worn in the Excellent and Good scenes,
+   - **All outfits**: a folder per outfit with a scene for every rank,
+   - **Combined outfits**: 2 or 3 outfits on one avatar, switched in the menu,
+   - VRChat face and eye tracking set up from the SDK's built-in Face Tracking.
+5. Writes a report of the rank each scene reached and opens the project in Unity.
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| `App/` | The Mouseembler window (`Mouseembler.ps1`), build logic (`Core.ps1`) and icon |
+| `Packages/com.miffin.avatar-assembler/` | The Unity editor package that does the assembling inside Unity |
+| `Installer/` | Inno Setup script, launcher exe source and the release workflow |
+| `docs/` | Install guide, releasing and testing notes |
 
 ## Branches
 
 | Branch | Purpose |
 | --- | --- |
-| `vrchat` | VRChat project (Unity 2022.3.22f1): PC VRChat now, Quest and VRM next |
-| `chilloutvr` | ChilloutVR project (CCK 4, newer Unity): same core, CVR target in milestone 4 |
+| `vrchat` | VRChat (Unity 2022.3.22f1): PC VRChat now, Quest next |
+| `chilloutvr` | ChilloutVR (CCK 4, newer Unity): same core, CVR target later |
 | `main` | Merged, stable releases |
 
-Both branches share the SDK-free Core assembly, so they can be merged later.
-See [docs/TESTING.md](docs/TESTING.md) for how to try it in Unity.
+For maintainers: [docs/RELEASING.md](docs/RELEASING.md) explains how a new version is published,
+and [docs/TESTING.md](docs/TESTING.md) how to try the Unity package by hand.
