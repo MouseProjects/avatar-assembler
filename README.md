@@ -1,5 +1,9 @@
-﻿# Miffin's Avatar Mouseembler
+# Miffin's Avatar Mouseembler
 
+> [!IMPORTANT]
+> **This project is AI-made.** The code, installer and documentation in this repository were written by
+> an AI (Anthropic's Claude), directed and tested by Miffin. Review it as you would any AI-generated software
+> before relying on it, and please report problems in Issues.
 Turns a folder of avatar packages (a base avatar from Booth and the outfits and accessories made for it)
 into a finished Unity project for VRChat: one ready-to-upload scene for each VRChat performance rank
 (Excellent, Good, Medium, Poor and the full avatar), optimised and measured with the VRChat SDK.
