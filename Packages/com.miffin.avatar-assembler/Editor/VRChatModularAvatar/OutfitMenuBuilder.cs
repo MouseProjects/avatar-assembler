@@ -86,11 +86,13 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 foreach (var a in accessories)
                 {
                     // Empty parameter: Modular Avatar makes a saved bool for each toggle.
-                    var item = CreateToggle(menu, Clean(a.instance.name), "", 1, isDefault: true);
+                    // Adult add-ons (R18 / NSFW parts) start switched off; everything else starts on.
+                    var adult = System.Text.RegularExpressions.Regex.IsMatch((a.part.libraryPath ?? "") + " " + a.instance.name, @"r-?18|nsfw|nude|naked|18\+|uncensor", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    var item = CreateToggle(menu, Clean(a.instance.name), "", 1, isDefault: !adult);
                     AddObjectToggle(item, new[] { a.instance });
                     a.instance.SetActive(false);
                 }
-                ctx.result.Add(CheckSeverity.Ok, $"Accessories menu: {accessories.Count} on/off toggle(s), on by default.");
+                ctx.result.Add(CheckSeverity.Ok, $"Accessories menu: {accessories.Count} on/off toggle(s), on by default (adult add-ons off).");
             }
         }
 

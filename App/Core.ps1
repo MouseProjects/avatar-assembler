@@ -28,6 +28,54 @@ $VpmRepos = [ordered]@{
     'nadena'          = 'https://vpm.nadena.dev/vpm.json'
     'anatawa12'       = 'https://vpm.anatawa12.com/vpm.json'
     'ramtype0'        = 'https://ramtype0.github.io/VpmRepository/index.json'
+    'poiyomi'         = 'https://poiyomi.github.io/vpm/index.json'
+    'lilxyzw'         = 'https://lilxyzw.github.io/vpm-repos/vpm.json'
+}
+
+# The free shaders Mouseembler can add by itself (from their own VPM repositories). Paid ones, such as
+# Poiyomi Pro, are .unitypackage files the person adds in Settings. A project gets exactly one shader.
+$FreeShaders = [ordered]@{
+    'poiyomi-toon' = @{ Label = 'Poiyomi Toon (free)'; Package = 'com.poiyomi.toon'; Family = 'poiyomi' }
+    'liltoon'      = @{ Label = 'lilToon (free)'; Package = 'jp.lilxyzw.liltoon'; Family = 'liltoon' }
+}
+
+function Get-ShaderFamily([string]$choice) {
+    if ($FreeShaders.Contains($choice)) { return $FreeShaders[$choice].Family }
+    $n = [IO.Path]::GetFileName($choice).ToLowerInvariant()
+    if ($n -match 'poiyomi|poi pro|poi toon|^poi_') { return 'poiyomi' }
+    if ($n -match 'liltoon|lilxyzw') { return 'liltoon' }
+    return ''
+}
+
+function Get-ShaderLabel([string]$choice) {
+    if ($FreeShaders.Contains($choice)) { return $FreeShaders[$choice].Label }
+    return [IO.Path]::GetFileNameWithoutExtension($choice)
+}
+
+# Deletes a shader family's folders under the project's Assets (for example Assets\_PoiyomiShaders or Assets\lilToon):
+# only folders named after the shader that hold .shader files. Done before Unity opens the project, so two copies of
+# one shader never meet (they would stop the project's scripts from compiling).
+function Remove-ShaderFolders([string]$projectDir, [string]$family) {
+    $assets = Join-Path $projectDir 'Assets'
+    if (-not $family -or -not (Test-Path $assets)) { return @() }
+    $removed = @()
+    $dirs = Get-ChildItem $assets -Directory -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match [regex]::Escape($family) } | Sort-Object { $_.FullName.Length }
+    foreach ($d in $dirs) {
+        if (-not (Test-Path $d.FullName)) { continue }   # inside a folder already removed
+        if (-not (Get-ChildItem $d.FullName -Recurse -Filter *.shader -File -ErrorAction SilentlyContinue | Select-Object -First 1)) { continue }
+        Remove-Item $d.FullName -Recurse -Force
+        Remove-Item "$($d.FullName).meta" -Force -ErrorAction SilentlyContinue
+        $removed += $d.FullName.Substring($projectDir.Length + 1)
+    }
+    return $removed
+}
+
+# The shader a project was built with (recorded after its first build), or $null for a new project.
+function Get-ProjectShader([string]$projectDir) {
+    $file = Join-Path $projectDir 'AvatarAssembler\shader.json'
+    if (-not (Test-Path $file)) { return $null }
+    try { return (Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json) } catch { return $null }
 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -42,7 +90,7 @@ function Get-AppSettings {
     $s = [ordered]@{
         assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
-        packageVersions = @{}; addToVcc = $false
+        packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -392,7 +440,8 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 }
 
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
-    [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good') {
+    [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
+    [string]$shaderChoice = '', [bool]$replaceShader = $false) {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
@@ -407,16 +456,49 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         New-UnityProject $projectDir
     }
 
-    Write-Step "Resolving VRChat SDK, Modular Avatar, AAO and Meshia"
+    # One shader per project. Switching it either removes the old one (and converts every material) or keeps both.
+    $roots = @($RootPackages)
+    $family = ''
+    $removeFamily = ''
+    if ($shaderChoice) {
+        $family = Get-ShaderFamily $shaderChoice
+        if ($FreeShaders.Contains($shaderChoice)) { $roots += $FreeShaders[$shaderChoice].Package; $shaders = @() }
+        else { $shaders = @($shaderChoice) }
+        Write-Step "Shader: $(Get-ShaderLabel $shaderChoice)"
+        $old = Get-ProjectShader $projectDir
+        if ($old -and $old.choice -ne $shaderChoice) {
+            $oldIsFree = $FreeShaders.Contains([string]$old.choice)
+            if ($replaceShader) {
+                Write-Step "  Replacing the project's old shader ($($old.label)); every material is converted to the new one."
+                if ($oldIsFree) {
+                    $oldDir = Join-Path $projectDir "Packages\$($FreeShaders[[string]$old.choice].Package)"
+                    if (Test-Path $oldDir) { Remove-Item $oldDir -Recurse -Force }
+                } else {
+                    $removeFamily = [string]$old.family
+                    foreach ($r in (Remove-ShaderFolders $projectDir $removeFamily)) { Write-Step "  removed $r" }
+                }
+            } else {
+                Write-Step "  Keeping the old shader ($($old.label)) as well, as you chose."
+                if ($oldIsFree) { $roots += $FreeShaders[[string]$old.choice].Package }
+            }
+        }
+    }
+
+    # A free shader comes as a package; an older copy of the same shader under Assets would clash with it.
+    if ($shaderChoice -and $FreeShaders.Contains($shaderChoice)) {
+        foreach ($r in (Remove-ShaderFolders $projectDir $family)) { Write-Step "  removed an older copy of the shader: $r"; if (-not $removeFamily) { $removeFamily = $family } }
+    }
+
+    Write-Step "Resolving VRChat SDK, Modular Avatar, AAO, Meshia$(if ($shaderChoice -and $FreeShaders.Contains($shaderChoice)) { ' and ' + $FreeShaders[$shaderChoice].Label })"
     $appSettings = Get-AppSettings
     $pins = $appSettings.packageVersions
     foreach ($id in @($pins.Keys)) { if ($pins[$id]) { Write-Step "  $id pinned to $($pins[$id]) (Settings > Packages)" } }
     $index = Get-VpmIndex
-    $chosen = Resolve-VpmPackages $index $RootPackages $UnityVersion $pins
+    $chosen = Resolve-VpmPackages $index $roots $UnityVersion $pins
     foreach ($id in $chosen.Keys) { Install-VpmPackage $index $id $chosen[$id] $projectDir }
 
     $vpm = [ordered]@{ dependencies = [ordered]@{}; locked = [ordered]@{} }
-    foreach ($id in $RootPackages) { $vpm.dependencies[$id] = [ordered]@{ version = $chosen[$id] } }
+    foreach ($id in $roots) { $vpm.dependencies[$id] = [ordered]@{ version = $chosen[$id] } }
     foreach ($id in $chosen.Keys) {
         $deps = [ordered]@{}
         $d = $index[$id][$chosen[$id]].vpmDependencies
@@ -449,6 +531,8 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         allOutfits   = $allOutfits
         comboOutfits = @($comboOutfits | Where-Object { $_ })
         comboRank    = $comboRank
+        shaderFamily = $family
+        removeShaderFamily = $removeFamily
     }
     if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits ($comboRank target): $($comboOutfits -join ' + ')" }
     if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }
@@ -465,6 +549,11 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     if (Test-Path $report) {
         Write-Line ''
         Get-Content $report -Encoding utf8 | ForEach-Object { Write-Line $_ }
+    }
+    if ($shaderChoice) {
+        # Locks the project to this shader in Mouseembler until the person unlocks it.
+        ([ordered]@{ choice = $shaderChoice; family = $family; label = (Get-ShaderLabel $shaderChoice) } | ConvertTo-Json) |
+            Set-Content (Join-Path $aaDir 'shader.json') -Encoding utf8
     }
     if ($appSettings.addToVcc) {
         try { Write-Step (Add-ToVccProjects $projectDir) } catch { Write-Step "  Could not add the project to the VCC / ALCOM list: $($_.Exception.Message)" }

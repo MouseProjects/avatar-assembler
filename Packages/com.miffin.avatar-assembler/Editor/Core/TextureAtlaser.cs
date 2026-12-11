@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -32,7 +32,7 @@ namespace Miffin.AvatarAssembler
         {
             var rank = RankContext.Current;
             if (rank == null || !rank.atlas) return;
-            var poi = ShaderFallback.FindPoiyomi();
+            var poi = ProjectShader.Target;
             if (poi == null)
             {
                 ctx.result.Add(CheckSeverity.Warning, "Texture atlas skipped: Poiyomi is not in the project, so materials can't be merged.");
@@ -80,7 +80,7 @@ namespace Miffin.AvatarAssembler
                 var mat = new Material(poi) { name = $"{ctx.recipe.AvatarName}_{rank.name}_{(group.Key ? "Cutout" : "Opaque")}" };
                 mat.SetTexture("_MainTex", AssetDatabase.LoadAssetAtPath<Texture2D>(texPath));
                 if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
-                if (group.Key) ShaderFallback.SetCutout(mat, mat); else ShaderFallback.SetOpaque(mat);
+                ProjectShader.SetMode(mat, group.Key, mat);
                 var matPath = $"{folder}/{name}.mat";
                 AssetDatabase.DeleteAsset(matPath);
                 AssetDatabase.CreateAsset(mat, matPath);

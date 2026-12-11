@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -34,6 +34,10 @@ namespace Miffin.AvatarAssembler
             public List<string> comboOutfits = new List<string>();
             /// <summary>The rank the combined avatar aims for. It may land lower; the report says what it got.</summary>
             public string comboRank = "Good";
+            /// <summary>The project's one toon shader: "poiyomi" or "liltoon" ("" = keep the old behaviour).</summary>
+            public string shaderFamily = "";
+            /// <summary>A shader family to delete from the project before importing (when the shader is switched).</summary>
+            public string removeShaderFamily = "";
             /// <summary>Set up the SDK's built-in face and eye tracking.</summary>
             public bool faceTracking;
         }
@@ -77,6 +81,15 @@ namespace Miffin.AvatarAssembler
 
                 var queue = new ImportQueue();
 
+                if (!string.IsNullOrEmpty(config.removeShaderFamily))
+                {
+                    var removed = ProjectShader.RemoveFamily(config.removeShaderFamily);
+                    ImportQueue.ForgetImported(n => ProjectShader.FamilyOf(n) == config.removeShaderFamily);
+                    Log(removed.Count == 0
+                        ? $"Old shader ({config.removeShaderFamily}): no folder of it under Assets to remove."
+                        : $"Removed the old shader ({config.removeShaderFamily}): {string.Join(", ", removed)}");
+                }
+
                 // Shaders the user pointed at come first, so materials find them when the avatar imports.
                 var userShaders = ShaderPackages(config.shaderPaths).ToList();
                 foreach (var pkg in userShaders) queue.Add(pkg, "shader " + Path.GetFileName(pkg));
@@ -92,6 +105,12 @@ namespace Miffin.AvatarAssembler
 
                 foreach (var shader in items.Where(i => i.kind == AssetKind.Shader))
                 {
+                    // One shader per project: the one picked in Mouseembler. Materials are converted to it later.
+                    if (!string.IsNullOrEmpty(config.shaderFamily))
+                    {
+                        Log($"Skipping {shader.fileName}: this project uses {config.shaderFamily} only; its materials are converted.");
+                        continue;
+                    }
                     var family = ShaderFamily(shader.fileName);
                     if (family != null && families.Contains(family))
                     {
@@ -181,6 +200,15 @@ namespace Miffin.AvatarAssembler
                 return dropped;
             }
 
+            /// <summary>Forgets imported packages whose file name matches, so they are imported again if picked later.</summary>
+            public static void ForgetImported(Func<string, bool> match)
+            {
+                if (!File.Exists(ImportedPath)) return;
+                var list = LoadImported();
+                list.keys.RemoveAll(k => match(k.Split('|')[0]));
+                File.WriteAllText(ImportedPath, JsonUtility.ToJson(list, true));
+            }
+
             private static void MarkImported(string path)
             {
                 var list = LoadImported();
@@ -256,7 +284,13 @@ namespace Miffin.AvatarAssembler
                 var config = LoadConfig();
                 LibraryIndex.UseProjectLocalIndex();
                 AssemblerSettings.instance.faceTracking = config.faceTracking;
+                AssemblerSettings.instance.projectShader = config.shaderFamily ?? "";
                 SetupVrchatLayers();
+                if (!string.IsNullOrEmpty(config.shaderFamily))
+                {
+                    ProjectShader.ConvertAll(out var converted);
+                    Log(converted);
+                }
                 var plan = JsonUtility.FromJson<Plan>(File.ReadAllText(PlanPath));
                 var target = TargetRegistry.Get(AvatarTargets.PcVrchat);
                 if (target == null) { Fail("The VRChat Avatars SDK is missing from the project."); return; }
@@ -265,6 +299,7 @@ namespace Miffin.AvatarAssembler
                 string openScene = null;
                 var openSceneIsRank = false;
                 var scenes = 0;
+                MoveAddOnsToAvatars(plan, report);
                 foreach (var planned in plan.avatars)
                 {
                     var recipe = CreateRecipe(planned, report);
@@ -396,6 +431,35 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>
+        /// A package that looked like a base but has no avatar in it (for example an add-on body part sold for the
+        /// avatar) is put on the real avatar as a toggleable accessory instead, from its prefab or else its FBX model.
+        /// With several avatars it goes on the one whose name it mentions.
+        /// </summary>
+        private static void MoveAddOnsToAvatars(Plan plan, StringBuilder report)
+        {
+            string Norm(string s) => Regex.Replace((s ?? "").ToLowerInvariant(), @"[^a-z0-9\p{L}]", "");
+            var real = plan.avatars.Where(a => PickPrefab(LibraryIndex.Instance.Find(a.baseItem), a.baseId, wantAvatar: true) != null).ToList();
+            if (real.Count == 0) return;
+            foreach (var addOn in plan.avatars.Except(real).ToList())
+            {
+                var item = LibraryIndex.Instance.Find(addOn.baseItem);
+                if (PickPrefab(item, addOn.baseId, wantAvatar: false) == null) continue;
+                var target = real.Count == 1 ? real[0]
+                    : real.FirstOrDefault(r => Norm(addOn.baseId).Contains(Norm(r.baseId)) || Norm(addOn.baseItem).Contains(Norm(r.baseId)));
+                if (target == null)
+                {
+                    report.AppendLine($"{addOn.baseId}: no avatar inside, and it does not say which avatar it is for; left out.");
+                    plan.avatars.Remove(addOn);
+                    continue;
+                }
+                target.parts.Add(addOn.baseItem);
+                plan.avatars.Remove(addOn);
+                Log($"{addOn.baseId}: no avatar inside; adding it to {target.baseId} as a toggleable accessory.");
+                report.AppendLine($"{addOn.baseId}: no avatar inside, so it was added to {target.baseId} as a menu toggle.");
+            }
+        }
+
+        /// <summary>
         /// VRChat's layers and collision matrix, which the SDK's builder asks for. A project made without the
         /// VCC template does not have them yet; the SDK's own "Setup Layers" code does it (VRCCore-Editor).
         /// </summary>
@@ -470,10 +534,14 @@ namespace Miffin.AvatarAssembler
                 var prefab = PickPrefab(item, planned.baseId, wantAvatar: false);
                 if (prefab == null)
                 {
-                    report.AppendLine($"  skipped {partPath}: no outfit prefab found after import.");
+                    report.AppendLine($"  skipped {partPath}: no outfit prefab or FBX model found after import.");
                     continue;
                 }
-                var part = new RecipePart { kind = item.kind, libraryPath = item.relativePath };
+                if (AssetDatabase.GetAssetPath(prefab).EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+                    report.AppendLine($"  {Path.GetFileNameWithoutExtension(partPath)}: no prefab in the package, used its FBX model {Path.GetFileName(AssetDatabase.GetAssetPath(prefab))}.");
+                // An add-on sold as its own "base" (no avatar inside) goes on as a toggleable accessory.
+                var kind = item.kind == AssetKind.Base ? AssetKind.Accessory : item.kind;
+                var part = new RecipePart { kind = kind, libraryPath = item.relativePath };
                 part.SetPrefab(prefab);
                 recipe.data.parts.Add(part);
                 Log($"{planned.baseId}: {item.kind} {AssetDatabase.GetAssetPath(prefab)}");
@@ -516,6 +584,7 @@ namespace Miffin.AvatarAssembler
 
                 var lower = path.ToLowerInvariant();
                 var score = i; // the importer's own ranking
+                if (lower.EndsWith(".fbx")) score += 1000; // a bare model only when the package has no prefab
                 if (names.Any(n => path.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0)) score -= 50;
                 if (lower.Contains("quest") || lower.Contains("android") || lower.Contains("mobile")) score += 100;
                 candidates.Add((go, score));

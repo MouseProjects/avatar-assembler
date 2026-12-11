@@ -3,6 +3,20 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.2.0] - 2026-12-11
+
+### Added
+- **One shader per project**, picked in a new Shader box on the main window (between Avatar and Outfits):
+  Poiyomi Toon (free) or lilToon (free), both downloaded automatically, or a paid shader you added in Settings
+  (such as Poiyomi Pro). Every material in the project, including the outfits' materials for other shaders, is
+  converted to it. Shader packages found in the avatar folder are no longer imported alongside it.
+- **Shader lock**: after a project's first build its shader is locked (red padlock). Clicking the padlock warns that
+  more than one shader can cause errors and offers to remove the old shader first; if you do, the old shader is
+  deleted from the project and every material is converted to the new one on the next build.
+- Default shader for new projects in the first-start setup.
+- Packages without a prefab now use their FBX model. A package that looked like a base but has no avatar in it
+  (for example an add-on body part) is put on the avatar as a menu toggle instead of being skipped. Adult add-ons
+  (R18 / NSFW) start switched off.
 ## [1.1.1] - 2026-12-11
 
 ### Fixed

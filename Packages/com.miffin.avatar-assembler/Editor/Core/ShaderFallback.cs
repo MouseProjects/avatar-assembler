@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
@@ -60,15 +60,15 @@ namespace Miffin.AvatarAssembler
 
             var renderers = root.GetComponentsInChildren<Renderer>(true);
             var todo = renderers.SelectMany(r => r.sharedMaterials)
-                .Where(m => m != null && (mode == PcShaderMode.PoiyomiForAll ? !IsPoiyomi(m.shader) : IsMissing(m)))
+                .Where(m => m != null && (mode == PcShaderMode.PoiyomiForAll ? !ProjectShader.IsTarget(m.shader) : IsMissing(m)))
                 .Distinct().ToList();
             if (todo.Count == 0) return;
 
-            var poi = FindPoiyomi();
+            var poi = ProjectShader.Target;
             if (poi == null)
             {
                 result.Add(CheckSeverity.Warning,
-                    $"{todo.Count} material(s) should use Poiyomi, but Poiyomi is not in this project. " +
+                    $"{todo.Count} material(s) need the project's shader ({(ProjectShader.Family == "" ? "Poiyomi" : ProjectShader.Family)}), but it is not in this project. " +
                     "Search the library for \"Poi\", press Import into project, then generate again.");
                 return;
             }
@@ -84,22 +84,16 @@ namespace Miffin.AvatarAssembler
                 var originalShader = IsMissing(source) ? null : source.shader.name;
                 var copy = new Material(source) { name = source.name };
                 copy.shader = poi;
-                if (WantsCutout(source, originalShader))
-                {
-                    SetCutout(copy, source);
-                    cutout++;
-                }
-                else
-                {
-                    SetOpaque(copy);
-                }
+                var wantsCutout = WantsCutout(source, originalShader);
+                ProjectShader.SetMode(copy, wantsCutout, source);
+                if (wantsCutout) cutout++;
                 if (copy.HasProperty("_MainTex") && copy.GetTexture("_MainTex") != null) withTexture++;
 
                 var path = $"{folder}/{TargetSceneUtility.SafeName(source.name)}.mat";
                 var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
                 if (existing != null)
                 {
-                    existing.shader = poi;
+                    existing.shader = copy.shader;
                     existing.CopyPropertiesFromMaterial(copy);
                     existing.shaderKeywords = copy.shaderKeywords;
                     existing.renderQueue = copy.renderQueue;

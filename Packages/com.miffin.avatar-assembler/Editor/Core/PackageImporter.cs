@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -72,7 +72,9 @@ namespace Miffin.AvatarAssembler
                     {
                         foreach (var e in UnityPackageReader.ReadAssets(pkg))
                         {
-                            if (e.assetPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+                            // Prefabs, and FBX models as a fallback for packages that ship no prefab.
+                            if (e.assetPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase) ||
+                                e.assetPath.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
                                 prefabs.Add(new PackagePrefab { guid = e.guid, assetPath = e.assetPath });
                         }
                     }
@@ -86,7 +88,8 @@ namespace Miffin.AvatarAssembler
                 item.prefabs = prefabs
                     .GroupBy(p => p.guid)
                     .Select(g => g.First())
-                    .OrderBy(p => PrefabRank(item, p))
+                    .OrderBy(p => p.assetPath.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ThenBy(p => PrefabRank(item, p))
                     .ThenBy(p => p.assetPath, StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 LibraryIndex.Instance.Save();

@@ -44,8 +44,7 @@ The first time Mouseembler starts, a setup window walks you through five steps.
      (Windows asks for permission once; click **Yes**) and then installs Unity 2022.3.22f1 through it.
      The status line shows progress. This can take 20 to 60 minutes.
    - Then do the **Unity licence** step below before your first build.
-4. **Folders.** Where new Unity projects go (pick a drive with plenty of space), any shader packages to
-   import into every project, and whether to also add new projects to the VRChat Creator Companion / ALCOM project list
+4. **Folders.** Where new Unity projects go (pick a drive with plenty of space), paid shader packages you own (Poiyomi Toon and lilToon are built in), the default shader for new projects, and whether to also add new projects to the VRChat Creator Companion / ALCOM project list
    (close the VCC / ALCOM while building so it picks the project up when it next opens). All can be changed later in Settings.
 5. **Updates.** Whether to check for new versions when Mouseembler starts.
 
@@ -70,14 +69,18 @@ again after a few months.
 1. In the main window, click **Browse…** next to **Avatar assets folder** and pick the folder with your
    avatar's packages.
 2. Check the **Project name** (it is made from the folder name).
-3. Optional:
+3. Pick the **Shader**: Poiyomi Toon or lilToon (both free, downloaded for you), or a paid shader you added in
+   Settings. Every material is converted to it. After the first build the shader is locked (red padlock); click the
+   padlock to change it. Mouseembler warns that two shaders in one project can cause errors and offers to remove the old
+   one first, which is recommended.
+4. Optional:
    - **Outfit for the Excellent and Good scenes**: the outfit those scenes wear, or **All outfits** for a folder
      per outfit with every rank.
    - **Set up face and eye tracking**: only does something if the avatar has face tracking blendshapes.
    - **Combined outfits**: tick 2 or 3 outfits to put on one avatar, and the rank to aim for.
-4. Click **Build avatar project**. The progress bar and the line under it show what is happening. A first
+5. Click **Build avatar project**. The progress bar and the line under it show what is happening. A first
    build takes 10 to 40 minutes depending on the avatar; Unity runs hidden in the background.
-5. When it finishes, the bar shows **Opening the project in Unity…** until Unity's window appears.
+6. When it finishes, the bar shows **Opening the project in Unity…** until Unity's window appears.
 
 ## 4. Upload to VRChat
 
@@ -97,7 +100,7 @@ Open **Settings** at the top right of the main window. Changes are saved as you 
 - **Updates**: tick to check for new versions automatically, or click **Check now**.
 - **Unity**: the Unity.exe in use, **Browse…**, **Find again**, **Install Unity** and **Open Unity Hub**.
 - **Projects folder**, and whether new projects are added to the **VRChat Creator Companion / ALCOM** project list.
-- **Shaders** imported into every project.
+- **Paid / extra shaders**: .unitypackage files of shaders you bought (for example Poiyomi Pro). They then appear in the Shader box on the main window.
 - **Package versions**: leave on **Newest compatible** (recommended) or pick a specific VRChat SDK, Modular Avatar,
   AAO or Meshia version, for example to stay on one you know works.
 - **Platforms**, and **Run setup again**.

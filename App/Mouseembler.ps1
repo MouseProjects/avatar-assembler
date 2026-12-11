@@ -28,7 +28,11 @@ param(
     [switch]$ResolveOnly,
     # Installs Unity Hub (if missing) and the Unity version VRChat uses. -Platforms vrchat-pc,vrchat-quest
     [switch]$InstallUnity,
-    [string]$Platforms = 'vrchat-pc'
+    [string]$Platforms = 'vrchat-pc',
+    # The project's one shader: poiyomi-toon, liltoon, or the path of a shader .unitypackage.
+    [string]$Shader,
+    # When the project already has another shader: remove it and convert every material to the new one.
+    [switch]$ReplaceShader
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,7 +59,7 @@ if ($Run) {
     $s = Get-AppSettings
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
-        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank
+        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
     } catch {
@@ -126,6 +130,7 @@ function Set-ControlTheme($c, $t) {
             if ($c -is [System.Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat' }
         }
         '^Button$' {
+            if ($tag -eq 'lock') { return }   # the padlock keeps its red / green
             $c.FlatStyle = 'Flat'; $c.FlatAppearance.BorderSize = 1
             if ($tag -eq 'primary') {
                 $c.BackColor = $t.Accent; $c.ForeColor = [System.Drawing.Color]::White; $c.FlatAppearance.BorderColor = $t.Accent
@@ -335,7 +340,7 @@ function Show-SetupWizard {
     $pBox = New-Box $c $settings.projectsFolder 16 72 540
     $pBrowse = New-Btn $c 'Browse…' 564 70 100
     $pBrowse.Add_Click({ $r = Select-Folder $pBox.Text; if ($r) { $pBox.Text = $r } })
-    New-Text $c 'Shaders to import into every project (optional, e.g. a Poiyomi .unitypackage). You can add more later in Settings.' 16 112 'muted' 640 | Out-Null
+    New-Text $c 'Paid shaders you own (optional, e.g. Poiyomi Pro .unitypackage). Poiyomi Toon and lilToon are built in.' 16 112 'muted' 640 | Out-Null
     $sBox = New-Object System.Windows.Forms.ListBox; $sBox.Location = New-Object System.Drawing.Point(16, 136); $sBox.Size = New-Object System.Drawing.Size(540, 110)
     foreach ($s in @($settings.shaderPaths)) { if ($s) { [void]$sBox.Items.Add($s) } }
     $c.Controls.Add($sBox)
@@ -349,6 +354,12 @@ function Show-SetupWizard {
     if (-not (Test-VccInstalled)) { $vccChk.Checked = $false; $vccChk.Enabled = $false; $vccChk.Text += ' (neither is installed)' }
     $c.Controls.Add($vccChk)
     New-Text $c 'Handy if you also manage projects there. The VCC and ALCOM share one list, so this covers both.' 34 286 'muted' 620 | Out-Null
+    New-Text $c 'Default shader for new projects (you pick one per project on the main window)' 16 318 'muted' | Out-Null
+    $defShader = New-Object System.Windows.Forms.ComboBox; $defShader.DropDownStyle = 'DropDownList'
+    $defShader.Location = New-Object System.Drawing.Point(16, 338); $defShader.Width = 300
+    foreach ($k in $FreeShaders.Keys) { [void]$defShader.Items.Add($FreeShaders[$k].Label) }
+    $defShader.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($FreeShaders.Keys), [string]$settings.defaultShader))
+    $c.Controls.Add($defShader)
 
     # 5. Updates
     $p5 = New-Page; $pages += , @($p5, 'Updates')
@@ -376,6 +387,7 @@ function Show-SetupWizard {
         $settings.shaderPaths = @($sBox.Items | ForEach-Object { [string]$_ })
         $settings.autoUpdate = $upd.Checked
         $settings.addToVcc = $vccChk.Checked
+        $settings.defaultShader = @($FreeShaders.Keys)[$defShader.SelectedIndex]
         $settings.setupDone = $true
         Save-Settings
         $f.DialogResult = 'OK'; $f.Close()
@@ -462,7 +474,7 @@ function Show-Settings {
     $pBox.Add_TextChanged({ $settings.projectsFolder = $pBox.Text; Save-Settings })
     $pBrowse.Add_Click({ $r = Select-Folder $pBox.Text; if ($r) { $pBox.Text = $r } })
 
-    $c = New-Card $f 'Shaders imported into every project' 20 532 680 160
+    $c = New-Card $f 'Paid / extra shaders (pick one per project on the main window)' 20 532 680 160
     $sBox = New-Object System.Windows.Forms.ListBox; $sBox.Location = New-Object System.Drawing.Point(16, 44); $sBox.Size = New-Object System.Drawing.Size(540, 100)
     foreach ($s in @($settings.shaderPaths)) { if ($s) { [void]$sBox.Items.Add($s) } }
     $c.Controls.Add($sBox)
@@ -551,7 +563,20 @@ $nameBox = New-Box $card '' 110 100 260; $nameBox.Anchor = 'Top,Left'
 $info = New-Text $card '' 390 104 'muted' ($W - 406)
 
 # Outfits card
-$card2 = New-Card $body 'Outfits' 20 178 $W 282
+# Shader card: the project's one toon shader, locked once the project is built.
+$cardS = New-Card $body 'Shader' 20 178 $W 92
+New-Text $cardS 'Every material in the project is converted to this shader. Add paid shaders (such as Poiyomi Pro) in Settings.' 16 40 'muted' ($W - 32) | Out-Null
+$shaderBox = New-Object System.Windows.Forms.ComboBox
+$shaderBox.DropDownStyle = 'DropDownList'; $shaderBox.Location = New-Object System.Drawing.Point(16, 58); $shaderBox.Width = 420
+$cardS.Controls.Add($shaderBox)
+$lockBtn = New-Object System.Windows.Forms.Button
+$lockBtn.Location = New-Object System.Drawing.Point(444, 56); $lockBtn.Size = New-Object System.Drawing.Size(34, 27)
+$lockBtn.FlatStyle = 'Flat'; $lockBtn.FlatAppearance.BorderSize = 0; $lockBtn.Tag = 'lock'; $lockBtn.Cursor = [System.Windows.Forms.Cursors]::Hand
+$lockBtn.Font = New-Object System.Drawing.Font('Segoe UI Emoji', 11)
+$cardS.Controls.Add($lockBtn)
+$lockNote = New-Text $cardS '' 488 62 'muted' ($W - 504)
+$tip = New-Object System.Windows.Forms.ToolTip
+$card2 = New-Card $body 'Outfits' 20 282 $W 282
 New-Text $card2 'Outfit for the Excellent and Good scenes (worn all the time there; the base''s own clothes are removed), or All outfits' 16 44 'muted' | Out-Null
 $outfitBox = New-Object System.Windows.Forms.ComboBox
 $outfitBox.DropDownStyle = 'DropDownList'; $outfitBox.Location = New-Object System.Drawing.Point(16, 66); $outfitBox.Width = $W - 32; $outfitBox.Anchor = 'Top,Left,Right'
@@ -580,13 +605,13 @@ $comboList.Add_ItemCheck({
 })
 
 # Build row
-$buildBtn = New-Btn $body 'Build avatar project' 20 474 220 44 'primary'
+$buildBtn = New-Btn $body 'Build avatar project' 20 578 220 44 'primary'
 $buildBtn.Font = $FontCard
-$openBtn = New-Btn $body 'Open in Unity' 250 474 160 44
+$openBtn = New-Btn $body 'Open in Unity' 250 578 160 44
 $openBtn.Enabled = $false
 
 # Progress card
-$card3 = New-Card $body 'Progress' 20 532 $W 330
+$card3 = New-Card $body 'Progress' 20 636 $W 330
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($progress)
@@ -601,13 +626,14 @@ $card3.Controls.Add($logBox)
 # Cards follow the window width.
 $body.Add_Resize({
     $w = [Math]::Max(700, $body.ClientSize.Width - 40)
-    foreach ($c in @($card, $card2, $card3)) { $c.Width = $w }
+    foreach ($c in @($card, $cardS, $card2, $card3)) { $c.Width = $w }
 })
 
 function Update-MainInfo {
+    if (Get-Command Update-ShaderList -ErrorAction SilentlyContinue) { Update-ShaderList; Update-ShaderLock }
     $u = try { Find-Unity $settings.unityPath } catch { $null }
     $info.Text = "Projects go in $($settings.projectsFolder)  ·  " + $(if ($u) { "Unity $(Get-UnityExeVersion $u)" } else { 'Unity not found (Settings)' }) +
-        "  ·  $(@($settings.shaderPaths | Where-Object { $_ }).Count) shader package(s)"
+        "  ·  $(@($settings.shaderPaths | Where-Object { $_ }).Count) extra shader package(s)"
 }
 
 $firstOutfitLabel = '(the first outfit found)'
@@ -618,12 +644,74 @@ function Update-OutfitList {
     foreach ($o in (Get-OutfitCandidates $assetsBox.Text)) { [void]$outfitBox.Items.Add($o); [void]$comboList.Items.Add($o) }
     $outfitBox.SelectedIndex = 0
 }
+# ---------------------------------------------------------------- shader picker and lock
+
+$script:shaderChoices = @()
+$script:shaderUnlocked = $false
+$script:replaceShader = $false
+function Update-ShaderList {
+    $keep = Get-SelectedShader
+    $script:shaderChoices = @($FreeShaders.Keys) + @($settings.shaderPaths | Where-Object { $_ -and $_ -match '\.unitypackage$' })
+    $shaderBox.Items.Clear()
+    foreach ($c in $script:shaderChoices) {
+        [void]$shaderBox.Items.Add($(if ($FreeShaders.Contains($c)) { $FreeShaders[$c].Label } else { "$(Get-ShaderLabel $c)  (from Settings)" }))
+    }
+    Set-SelectedShader $(if ($keep) { $keep } elseif ($settings.defaultShader) { $settings.defaultShader } else { 'poiyomi-toon' })
+}
+function Get-SelectedShader { if ($shaderBox.SelectedIndex -ge 0 -and $shaderBox.SelectedIndex -lt $script:shaderChoices.Count) { $script:shaderChoices[$shaderBox.SelectedIndex] } }
+function Set-SelectedShader([string]$choice) {
+    $i = [array]::IndexOf($script:shaderChoices, $choice)
+    if ($i -lt 0 -and $choice) {
+        # A shader file the project was built with but which is no longer in Settings.
+        $script:shaderChoices += $choice; [void]$shaderBox.Items.Add("$(Get-ShaderLabel $choice)  (no longer in Settings)"); $i = $script:shaderChoices.Count - 1
+    }
+    $shaderBox.SelectedIndex = [Math]::Max(0, $i)
+}
+function Get-CurrentProjectDir { Join-Path $settings.projectsFolder $(if ($nameBox.Text) { $nameBox.Text } else { 'x' }) }
+# Locked (red) when the project already exists with a shader; unlocked (green) for new projects or after unlocking.
+function Update-ShaderLock {
+    $proj = Get-ProjectShader (Get-CurrentProjectDir)
+    if ($proj -and -not $script:shaderUnlocked) {
+        Set-SelectedShader ([string]$proj.choice)
+        $shaderBox.Enabled = $false
+        $lockBtn.Text = [string][char]::ConvertFromUtf32(0x1F512); $lockBtn.BackColor = [System.Drawing.Color]::FromArgb(200, 50, 50)
+        $lockNote.Text = "Locked: this project was built with $($proj.label). Click the padlock to change it."
+        $tip.SetToolTip($lockBtn, 'Locked. Click to change the shader of this project.')
+    } else {
+        $shaderBox.Enabled = $true
+        $lockBtn.Text = [string][char]::ConvertFromUtf32(0x1F513); $lockBtn.BackColor = [System.Drawing.Color]::FromArgb(40, 160, 80)
+        $lockNote.Text = if ($proj) { "Unlocked. " + $(if ($script:replaceShader) { "The old shader ($($proj.label)) will be removed and every material converted." } else { "The old shader ($($proj.label)) stays as well." }) } else { 'New project: pick any shader. It locks after the first build.' }
+        $tip.SetToolTip($lockBtn, $(if ($proj) { 'Unlocked. Click to lock it again.' } else { 'Unlocked for a new project.' }))
+    }
+    $lockBtn.ForeColor = [System.Drawing.Color]::White
+}
+$lockBtn.Add_Click({
+    $proj = Get-ProjectShader (Get-CurrentProjectDir)
+    if (-not $proj) { return }
+    if ($script:shaderUnlocked) { $script:shaderUnlocked = $false; $script:replaceShader = $false; Update-ShaderLock; return }
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+        "Adding more than one shader to a project can cause errors (pink materials, broken shader editors and failed uploads).`r`n`r`n" +
+        "Remove the old shader ($($proj.label)) first? Every material is then converted to the new shader on the next build.`r`n`r`n" +
+        "Yes = remove the old shader (recommended)`r`nNo = keep both shaders`r`nCancel = stay locked",
+        $AppName, 'YesNoCancel', 'Warning')
+    if ($answer -eq 'Cancel') { return }
+    $script:replaceShader = ($answer -eq 'Yes')
+    $script:shaderUnlocked = $true
+    Update-ShaderLock
+})
+$shaderBox.Add_SelectedIndexChanged({
+    if ($shaderBox.Enabled -and -not (Get-ProjectShader (Get-CurrentProjectDir))) { $settings.defaultShader = Get-SelectedShader; Save-Settings }
+})
+$nameBox.Add_TextChanged({ $script:shaderUnlocked = $false; $script:replaceShader = $false; Update-ShaderLock })
+
 $assetsBox.Add_TextChanged({
     if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
     if ($assetsBox.Text -and (Test-Path $assetsBox.Text)) { $settings.assetsFolder = $assetsBox.Text; Save-Settings; Update-OutfitList }
 })
 if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
 Update-OutfitList
+Update-ShaderList
+Update-ShaderLock
 Update-MainInfo
 
 $settingsBtn.Add_Click({ Show-Settings })
@@ -723,6 +811,7 @@ $timer.Add_Tick({
         }
         $script:worker = $null
         $timer.Stop()
+        if ($ok) { $script:shaderUnlocked = $false; $script:replaceShader = $false; Update-ShaderLock }
         $buildBtn.Enabled = $true
         $openBtn.Enabled = $ok
         $mins = if ($script:buildStarted) { [int]((Get-Date) - $script:buildStarted).TotalMinutes } else { 0 }
@@ -753,10 +842,10 @@ $buildBtn.Add_Click({
     $script:buildStarted = Get-Date
     $openTimer.Stop(); $script:openState = $null
 
-    $shaderList = @($settings.shaderPaths | Where-Object { $_ })
     $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$ScriptPath`"", '-Run',
         '-Assets', "`"$($assetsBox.Text)`"", '-ProjectsFolder', "`"$($settings.projectsFolder)`"", '-ProjectName', "`"$name`"", '-UnityPath', "`"$u`"")
-    if ($shaderList.Count -gt 0) { $argsList += '-Shaders'; $argsList += "`"$($shaderList -join '|')`"" }
+    $argsList += '-Shader'; $argsList += "`"$(Get-SelectedShader)`""
+    if ($script:replaceShader) { $argsList += '-ReplaceShader' }
     if ($outfitBox.SelectedItem -eq $allOutfitsLabel) { $argsList += '-AllOutfits' }
     elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }
     if ($faceBox.Checked) { $argsList += '-FaceTracking' }

@@ -1,3 +1,4 @@
+using System.Linq;
 using nadena.dev.modular_avatar.core;
 using nadena.dev.modular_avatar.core.editor;
 using UnityEngine;
@@ -19,7 +20,11 @@ namespace Miffin.AvatarAssembler.ModularAvatar
                 return true;
             }
 
-            if (part.kind == AssetKind.Outfit || part.kind == AssetKind.Hair)
+            // Accessories with their own armature (for example a body part shipped as an FBX) are merged like outfits.
+            var hasArmature = part.kind == AssetKind.Accessory && partInstance.GetComponentsInChildren<Transform>(true)
+                .Any(t => t.name.IndexOf("armature", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                          t.name.IndexOf("hips", System.StringComparison.OrdinalIgnoreCase) >= 0);
+            if (part.kind == AssetKind.Outfit || part.kind == AssetKind.Hair || hasArmature)
             {
                 SetupOutfit.SetupOutfitUI(partInstance);
                 if (partInstance.GetComponentInChildren<ModularAvatarMergeArmature>(true) != null)
