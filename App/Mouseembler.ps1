@@ -519,6 +519,8 @@ $form.MinimumSize = New-Object System.Drawing.Size(760, 600)
 
 $header = New-Object System.Windows.Forms.Panel
 $header.Tag = 'header'; $header.Dock = 'Top'; $header.Height = 76
+# Sized to the window before anything is anchored to its right edge, or the anchor pushes it off screen.
+$header.Width = $form.ClientSize.Width
 if ($AppIcon) {
     $pic = New-Object System.Windows.Forms.PictureBox
     $pic.Image = [System.Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'Assets\icon.png')); $pic.SizeMode = 'Zoom'
@@ -527,12 +529,13 @@ if ($AppIcon) {
 }
 $title = New-Text $header $AppName 80 12 'text'; $title.Font = $FontTitle
 $sub = New-Text $header "Version $AppVersion  ·  turns a folder of Booth packages into ready-to-upload avatar scenes" 82 46 'muted'
-$settingsBtn = New-Btn $header 'Settings' 760 22 116 32
+$settingsBtn = New-Btn $header '⚙  Settings' ($form.ClientSize.Width - 140) 22 120 34
 $settingsBtn.Anchor = 'Top,Right'
 $form.Controls.Add($header)
 
 $body = New-Object System.Windows.Forms.Panel
 $body.Dock = 'Fill'; $body.AutoScroll = $true
+$body.Size = New-Object System.Drawing.Size($form.ClientSize.Width, ($form.ClientSize.Height - 76))
 $form.Controls.Add($body)
 $body.BringToFront()
 $W = 860

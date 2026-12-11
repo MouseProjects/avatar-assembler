@@ -3,6 +3,11 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.1.1] - 2026-12-11
+
+### Fixed
+- The Settings button at the top right of the main window was pushed off screen. It now shows in the header.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added
