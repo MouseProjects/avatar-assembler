@@ -90,7 +90,7 @@ function Get-AppSettings {
     $s = [ordered]@{
         assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
-        packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'
+        packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'; textureLimits = $true
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -441,7 +441,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
     [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
-    [string]$shaderChoice = '', [bool]$replaceShader = $false) {
+    [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true) {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
@@ -533,6 +533,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         comboRank    = $comboRank
         shaderFamily = $family
         removeShaderFamily = $removeFamily
+        textureLimits = $textureLimits
     }
     if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits ($comboRank target): $($comboOutfits -join ' + ')" }
     if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }

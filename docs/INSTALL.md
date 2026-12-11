@@ -77,6 +77,7 @@ again after a few months.
    - **Outfit for the Excellent and Good scenes**: the outfit those scenes wear, or **All outfits** for a folder
      per outfit with every rank.
    - **Set up face and eye tracking**: only does something if the avatar has face tracking blendshapes.
+   - **Limit texture sizes** (on by default): main textures at most 1024, normal maps, masks and alpha maps at most 256.
    - **Combined outfits**: tick 2 or 3 outfits to put on one avatar, and the rank to aim for.
 5. Click **Build avatar project**. The progress bar and the line under it show what is happening. A first
    build takes 10 to 40 minutes depending on the avatar; Unity runs hidden in the background.

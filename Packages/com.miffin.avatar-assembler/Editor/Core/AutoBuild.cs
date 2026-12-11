@@ -38,6 +38,8 @@ namespace Miffin.AvatarAssembler
             public string shaderFamily = "";
             /// <summary>A shader family to delete from the project before importing (when the shader is switched).</summary>
             public string removeShaderFamily = "";
+            /// <summary>Main textures at most 1024, normal maps, masks and other textures at most 256.</summary>
+            public bool textureLimits = true;
             /// <summary>Set up the SDK's built-in face and eye tracking.</summary>
             public bool faceTracking;
         }
@@ -291,6 +293,7 @@ namespace Miffin.AvatarAssembler
                     ProjectShader.ConvertAll(out var converted);
                     Log(converted);
                 }
+                if (config.textureLimits) Log(TextureLimits.Apply());
                 var plan = JsonUtility.FromJson<Plan>(File.ReadAllText(PlanPath));
                 var target = TargetRegistry.Get(AvatarTargets.PcVrchat);
                 if (target == null) { Fail("The VRChat Avatars SDK is missing from the project."); return; }
@@ -373,6 +376,18 @@ namespace Miffin.AvatarAssembler
                             if (rank.singleOutfit && !string.IsNullOrEmpty(config.rankOutfit))
                                 firstOutfit = outfits.FirstOrDefault(p => SamePackage(p.libraryPath, config.rankOutfit)) ?? firstOutfit;
                             foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit;
+                        }
+                        // Medium and Poor merge meshes and atlas textures too, but only when the avatar would
+                        // otherwise have more meshes or material slots than the rank allows.
+                        if (!rank.atlas && !rank.Unlimited)
+                        {
+                            var (meshes, slots) = CountRenderers(recipe);
+                            if (meshes > rank.skinnedMeshes || slots > rank.materialSlots)
+                            {
+                                rank = rank.WithAtlas();
+                                RankContext.Current = rank;
+                                Log($"{rank.name}: {meshes} meshes and {slots} material slots are over the limit ({rank.skinnedMeshes} / {rank.materialSlots}); merging meshes and atlasing textures.");
+                            }
                         }
                         try
                         {
@@ -492,6 +507,25 @@ namespace Miffin.AvatarAssembler
             var sa = Stem(a);
             var sb = Stem(b);
             return sa.Length > 0 && sb.Length > 0 && (sa.Contains(sb) || sb.Contains(sa));
+        }
+
+        /// <summary>Skinned meshes and material slots of the base plus the parts switched on, before any merging.</summary>
+        private static (int meshes, int slots) CountRenderers(AvatarRecipe recipe)
+        {
+            var meshes = 0;
+            var slots = 0;
+            foreach (var part in new[] { recipe.data.basePart }.Concat(recipe.data.parts.Where(p => p.enabled)))
+            {
+                var prefab = part?.ResolvePrefab();
+                if (prefab == null) continue;
+                foreach (var r in prefab.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                {
+                    if (r.sharedMesh == null) continue;
+                    meshes++;
+                    slots += r.sharedMaterials.Length;
+                }
+            }
+            return (meshes, slots);
         }
 
         private static RankMeasurement Measure(string avatarName)

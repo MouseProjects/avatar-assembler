@@ -32,7 +32,9 @@ param(
     # The project's one shader: poiyomi-toon, liltoon, or the path of a shader .unitypackage.
     [string]$Shader,
     # When the project already has another shader: remove it and convert every material to the new one.
-    [switch]$ReplaceShader
+    [switch]$ReplaceShader,
+    # Keep texture sizes as they are (by default main textures are capped at 1024 and the rest at 256).
+    [switch]$NoTextureLimits
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,7 +61,7 @@ if ($Run) {
     $s = Get-AppSettings
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
-        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent
+        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent)
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
     } catch {
@@ -588,6 +590,11 @@ $faceBox.Text = 'Set up face and eye tracking (VRChat SDK built-in Face Tracking
 $faceBox.Location = New-Object System.Drawing.Point(16, 102); $faceBox.Checked = [bool]$settings.faceTracking
 $faceBox.Add_CheckedChanged({ $settings.faceTracking = $faceBox.Checked; Save-Settings })
 $card2.Controls.Add($faceBox)
+$texBox = New-Object System.Windows.Forms.CheckBox
+$texBox.Text = 'Limit texture sizes (main 1024, normal maps / masks 256)'; $texBox.AutoSize = $true
+$texBox.Location = New-Object System.Drawing.Point(480, 102); $texBox.Checked = [bool]$settings.textureLimits
+$texBox.Add_CheckedChanged({ $settings.textureLimits = $texBox.Checked; Save-Settings })
+$card2.Controls.Add($texBox)
 New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 134 'muted' | Out-Null
 $comboList = New-Object System.Windows.Forms.CheckedListBox
 $comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 156); $comboList.Size = New-Object System.Drawing.Size(($W - 280), 110)
@@ -851,6 +858,7 @@ $buildBtn.Add_Click({
     if ($outfitBox.SelectedItem -eq $allOutfitsLabel) { $argsList += '-AllOutfits' }
     elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }
     if ($faceBox.Checked) { $argsList += '-FaceTracking' }
+    if (-not $texBox.Checked) { $argsList += '-NoTextureLimits' }
     if ($comboList.CheckedItems.Count -ge 2) {
         $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
         $argsList += '-ComboRank'; $argsList += [string]$comboRankBox.SelectedItem

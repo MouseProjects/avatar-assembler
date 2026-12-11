@@ -45,6 +45,16 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                     catch (Exception) { continue; }
                     result.lines.Add($"{Label(category)}: {Value(stats, category)} ({rating})");
                 }
+                // Anything else VRChat rates (particles, lights, audio, colliders...) is listed when it is worse than Good.
+                foreach (AvatarPerformanceCategory category in Enum.GetValues(typeof(AvatarPerformanceCategory)))
+                {
+                    if (Array.IndexOf(Shown, category) >= 0 || category == AvatarPerformanceCategory.Overall) continue;
+                    PerformanceRating rating;
+                    try { rating = stats.GetPerformanceRatingForCategory(category); }
+                    catch (Exception) { continue; }
+                    if (rating == PerformanceRating.Medium || rating == PerformanceRating.Poor || rating == PerformanceRating.VeryPoor)
+                        result.lines.Add($"{category}: ({rating})");
+                }
             }
             catch (Exception e)
             {

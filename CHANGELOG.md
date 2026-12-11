@@ -3,6 +3,16 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.3.0] - 2026-12-11
+
+### Added
+- **Effects budget per rank**: particle systems (and the total particle count), lights, physics colliders, rigidbodies,
+  audio sources, cloth, trail and line renderers are trimmed to each VRChat rank's limits. Kaguya's AFK fire particles
+  alone made every rank Very Poor. The Full scene keeps everything.
+- **Texture size limits** (tickbox on the main window, on by default): main colour textures at most 1024, normal maps,
+  masks, alpha maps and every other texture at most 256. Only ever made smaller, through the import settings.
+- Medium and Poor now merge meshes and atlas textures when the avatar has more meshes or material slots than the rank allows.
+- The report now also lists any other VRChat stat (particles, lights, audio, colliders...) rated worse than Good.
 ## [1.2.1] - 2026-12-11
 
 ### Fixed

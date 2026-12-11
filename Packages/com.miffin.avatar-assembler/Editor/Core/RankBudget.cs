@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Miffin.AvatarAssembler
@@ -26,6 +26,10 @@ namespace Miffin.AvatarAssembler
         /// <summary>Textures packed into atlases and visible meshes merged (on for Excellent and Good).</summary>
         public bool atlas;
 
+        // Effects and physics (VRChat PC limits). Unlimited (Full) keeps everything.
+        public int particleSystems, particles, lights, physicsColliders, rigidbodies, audioSources, cloths, trailRenderers, lineRenderers;
+        public bool particleTrails, particleCollision;
+
         public bool Unlimited => triangles == 0;
 
         // VRChat PC limits, from https://creators.vrchat.com/avatars/avatar-performance-ranking-system/
@@ -33,24 +37,32 @@ namespace Miffin.AvatarAssembler
         {
             name = "Excellent", triangles = 32000, physBones = 4, physBoneTransforms = 16, colliders = 4,
             collisionChecks = 32, materialSlots = 4, skinnedMeshes = 1, meshes = 4, bones = 75, singleOutfit = true, atlas = true,
+            particleSystems = 0, particles = 0, lights = 0, physicsColliders = 0, rigidbodies = 0, audioSources = 1, cloths = 0,
+            trailRenderers = 1, lineRenderers = 1,
         };
 
         public static readonly RankBudget PcGood = new RankBudget
         {
             name = "Good", triangles = 70000, physBones = 8, physBoneTransforms = 64, colliders = 8,
             collisionChecks = 64, materialSlots = 8, skinnedMeshes = 2, meshes = 8, bones = 150, singleOutfit = true, atlas = true,
+            particleSystems = 4, particles = 300, lights = 0, physicsColliders = 1, rigidbodies = 1, audioSources = 4, cloths = 1,
+            trailRenderers = 2, lineRenderers = 2,
         };
 
         public static readonly RankBudget PcMedium = new RankBudget
         {
             name = "Medium", triangles = 70000, physBones = 16, physBoneTransforms = 128, colliders = 16,
             collisionChecks = 128, materialSlots = 16, skinnedMeshes = 8, meshes = 16, bones = 256,
+            particleSystems = 8, particles = 1000, lights = 0, physicsColliders = 8, rigidbodies = 8, audioSources = 8, cloths = 1,
+            trailRenderers = 4, lineRenderers = 4, particleTrails = true, particleCollision = true,
         };
 
         public static readonly RankBudget PcPoor = new RankBudget
         {
             name = "Poor", triangles = 70000, physBones = 32, physBoneTransforms = 256, colliders = 32,
             collisionChecks = 256, materialSlots = 32, skinnedMeshes = 16, meshes = 24, bones = 400,
+            particleSystems = 16, particles = 2500, lights = 1, physicsColliders = 8, rigidbodies = 8, audioSources = 8, cloths = 1,
+            trailRenderers = 8, lineRenderers = 8, particleTrails = true, particleCollision = true,
         };
 
         /// <summary>Everything kept; only lossless AAO optimisation.</summary>
@@ -67,6 +79,14 @@ namespace Miffin.AvatarAssembler
             var r = (RankBudget)MemberwiseClone();
             r.singleOutfit = false;
             r.atlas = !Unlimited && materialSlots <= 16;
+            return r;
+        }
+
+        /// <summary>The same limits with texture atlasing and mesh merging switched on.</summary>
+        public RankBudget WithAtlas()
+        {
+            var r = (RankBudget)MemberwiseClone();
+            r.atlas = true;
             return r;
         }
 
