@@ -3,6 +3,14 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.1.0] - 2026-12-11
+
+### Added
+- Settings > Package versions: pick a specific version of the VRChat SDK, Modular Avatar, AAO Avatar Optimizer
+  or Meshia. The default stays "Newest compatible", which always takes the newest version that works with Unity 2022.3.
+- Option (in the first-start setup and in Settings > Projects folder) to add every new project to the VRChat
+  Creator Companion / ALCOM project list. Both share one list, so this covers both. The VCC's settings file is
+  backed up first (`settings.json.mouseembler-backup`).
 ## [1.0.0] - 2026-12-11
 
 The first installable version, renamed from "Avatar Assembler" to **Miffin's Avatar Mouseembler**.

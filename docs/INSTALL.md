@@ -1,4 +1,4 @@
-﻿# Installing Miffin's Avatar Mouseembler
+# Installing Miffin's Avatar Mouseembler
 
 This guide takes you from a fresh Windows PC to your first avatar uploaded to VRChat.
 Setup takes about 10 minutes of your time, plus download time for Unity (several GB).
@@ -44,8 +44,9 @@ The first time Mouseembler starts, a setup window walks you through five steps.
      (Windows asks for permission once; click **Yes**) and then installs Unity 2022.3.22f1 through it.
      The status line shows progress. This can take 20 to 60 minutes.
    - Then do the **Unity licence** step below before your first build.
-4. **Folders.** Where new Unity projects go (pick a drive with plenty of space), and any shader packages to
-   import into every project. Both can be changed later in Settings.
+4. **Folders.** Where new Unity projects go (pick a drive with plenty of space), any shader packages to
+   import into every project, and whether to also add new projects to the VRChat Creator Companion / ALCOM project list
+   (close the VCC / ALCOM while building so it picks the project up when it next opens). All can be changed later in Settings.
 5. **Updates.** Whether to check for new versions when Mouseembler starts.
 
 Click **Finish**. You can run the setup again any time from **Settings > Run setup again**.
@@ -95,7 +96,10 @@ Open **Settings** at the top right of the main window. Changes are saved as you 
 - **Appearance**: Same as Windows, Light or Dark.
 - **Updates**: tick to check for new versions automatically, or click **Check now**.
 - **Unity**: the Unity.exe in use, **Browse…**, **Find again**, **Install Unity** and **Open Unity Hub**.
-- **Projects folder** and **Shaders** imported into every project.
+- **Projects folder**, and whether new projects are added to the **VRChat Creator Companion / ALCOM** project list.
+- **Shaders** imported into every project.
+- **Package versions**: leave on **Newest compatible** (recommended) or pick a specific VRChat SDK, Modular Avatar,
+  AAO or Meshia version, for example to stay on one you know works.
 - **Platforms**, and **Run setup again**.
 
 ## Updates

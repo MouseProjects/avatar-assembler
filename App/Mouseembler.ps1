@@ -343,6 +343,12 @@ function Show-SetupWizard {
     $sAdd.Add_Click({ $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Unity packages (*.unitypackage)|*.unitypackage'; if ($d.ShowDialog() -eq 'OK') { [void]$sBox.Items.Add($d.FileName) } })
     $sRem = New-Btn $c 'Remove' 564 172 100
     $sRem.Add_Click({ if ($sBox.SelectedIndex -ge 0) { $sBox.Items.RemoveAt($sBox.SelectedIndex) } })
+    $vccChk = New-Object System.Windows.Forms.CheckBox; $vccChk.AutoSize = $true; $vccChk.Location = New-Object System.Drawing.Point(16, 262)
+    $vccChk.Text = 'Also add each new project to the VRChat Creator Companion / ALCOM project list'
+    $vccChk.Checked = [bool]$settings.addToVcc
+    if (-not (Test-VccInstalled)) { $vccChk.Checked = $false; $vccChk.Enabled = $false; $vccChk.Text += ' (neither is installed)' }
+    $c.Controls.Add($vccChk)
+    New-Text $c 'Handy if you also manage projects there. The VCC and ALCOM share one list, so this covers both.' 34 286 'muted' 620 | Out-Null
 
     # 5. Updates
     $p5 = New-Page; $pages += , @($p5, 'Updates')
@@ -369,6 +375,7 @@ function Show-SetupWizard {
         $settings.projectsFolder = $pBox.Text
         $settings.shaderPaths = @($sBox.Items | ForEach-Object { [string]$_ })
         $settings.autoUpdate = $upd.Checked
+        $settings.addToVcc = $vccChk.Checked
         $settings.setupDone = $true
         Save-Settings
         $f.DialogResult = 'OK'; $f.Close()
@@ -404,7 +411,7 @@ function Invoke-UpdateCheck([bool]$manual) {
 # ---------------------------------------------------------------- settings window
 
 function Show-Settings {
-    $f = New-AppForm "$AppName settings" 720 760
+    $f = New-AppForm "$AppName settings" 720 1020
     $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false; $f.AutoScroll = $true
     $note = New-Text $f 'Changes are saved as you make them.' 22 10 'muted'
 
@@ -443,13 +450,19 @@ function Show-Settings {
         Start-UnityInstall $uInstall $uLog $uBox $uStatus
     })
 
-    $c = New-Card $f 'Projects folder' 20 406 680 84
+    $c = New-Card $f 'Projects folder' 20 406 680 116
     $pBox = New-Box $c $settings.projectsFolder 16 46 540
     $pBrowse = New-Btn $c 'Browse…' 564 44 100
+    $vccChk = New-Object System.Windows.Forms.CheckBox; $vccChk.AutoSize = $true; $vccChk.Location = New-Object System.Drawing.Point(16, 82)
+    $vccChk.Text = 'Add new projects to the VRChat Creator Companion / ALCOM project list'
+    $vccChk.Checked = [bool]$settings.addToVcc
+    if (-not (Test-VccInstalled)) { $vccChk.Enabled = $false; $vccChk.Text += ' (neither is installed)' }
+    $vccChk.Add_CheckedChanged({ $settings.addToVcc = $vccChk.Checked; Save-Settings })
+    $c.Controls.Add($vccChk)
     $pBox.Add_TextChanged({ $settings.projectsFolder = $pBox.Text; Save-Settings })
     $pBrowse.Add_Click({ $r = Select-Folder $pBox.Text; if ($r) { $pBox.Text = $r } })
 
-    $c = New-Card $f 'Shaders imported into every project' 20 500 680 160
+    $c = New-Card $f 'Shaders imported into every project' 20 532 680 160
     $sBox = New-Object System.Windows.Forms.ListBox; $sBox.Location = New-Object System.Drawing.Point(16, 44); $sBox.Size = New-Object System.Drawing.Size(540, 100)
     foreach ($s in @($settings.shaderPaths)) { if ($s) { [void]$sBox.Items.Add($s) } }
     $c.Controls.Add($sBox)
@@ -461,13 +474,39 @@ function Show-Settings {
     $sRem = New-Btn $c 'Remove' 564 116 100
     $sRem.Add_Click({ if ($sBox.SelectedIndex -ge 0) { $sBox.Items.RemoveAt($sBox.SelectedIndex); & $saveShaders } })
 
-    $c = New-Card $f 'Platforms and setup' 20 670 680 80
+    $c = New-Card $f 'Platforms and setup' 20 702 680 80
     $quest = New-Object System.Windows.Forms.CheckBox; $quest.Text = 'VRChat Quest / Android'; $quest.AutoSize = $true
     $quest.Checked = @($settings.platforms) -contains 'vrchat-quest'; $quest.Location = New-Object System.Drawing.Point(16, 46)
     $quest.Add_CheckedChanged({ $settings.platforms = @('vrchat-pc') + @(if ($quest.Checked) { 'vrchat-quest' }); Save-Settings })
     $c.Controls.Add($quest)
     $again = New-Btn $c 'Run setup again' 504 40 160
     $again.Add_Click({ $f.Close(); Show-SetupWizard; Update-MainInfo })
+
+    # Package versions: newest compatible by default, or a specific version.
+    $c = New-Card $f 'Package versions' 20 792 680 212
+    New-Text $c 'New projects get the newest version that works with Unity 2022.3, unless you pick one here.' 16 40 'muted' 640 | Out-Null
+    $index = try { Get-VpmIndex -PreferCache } catch { $null }
+    $y = 68
+    foreach ($pkg in @(@('com.vrchat.avatars', 'VRChat Avatars SDK'), @('nadena.dev.modular-avatar', 'Modular Avatar'),
+            @('com.anatawa12.avatar-optimizer', 'AAO Avatar Optimizer'), @('com.ramtype0.meshia.mesh-simplification', 'Meshia'))) {
+        New-Text $c $pkg[1] 16 ($y + 4) 'text' | Out-Null
+        $cb = New-Object System.Windows.Forms.ComboBox
+        $cb.DropDownStyle = 'DropDownList'; $cb.Location = New-Object System.Drawing.Point(220, $y); $cb.Width = 444; $cb.Tag = $pkg[0]
+        $versions = if ($index) { @(Get-CompatibleVersions $index $pkg[0]) } else { @() }
+        $latest = if ($versions.Count) { " ($($versions[0]))" } else { '' }
+        [void]$cb.Items.Add("Newest compatible$latest")
+        foreach ($v in $versions) { [void]$cb.Items.Add($v) }
+        $pin = [string]$settings.packageVersions[$pkg[0]]
+        if ($pin -and -not $cb.Items.Contains($pin)) { [void]$cb.Items.Add($pin) }
+        $cb.SelectedIndex = if ($pin) { $cb.Items.IndexOf($pin) } else { 0 }
+        $cb.Add_SelectedIndexChanged({
+            $settings.packageVersions[[string]$this.Tag] = if ($this.SelectedIndex -le 0) { '' } else { [string]$this.SelectedItem }
+            Save-Settings
+        })
+        $c.Controls.Add($cb)
+        $y += 34
+    }
+    if (-not $index) { New-Text $c 'Could not load the version lists (offline?). Builds still use the newest compatible versions.' 16 ($y + 4) 'muted' 640 | Out-Null }
 
     $f.Add_FormClosed({ Update-MainInfo })
     [void]$f.ShowDialog()

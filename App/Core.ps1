@@ -42,6 +42,7 @@ function Get-AppSettings {
     $s = [ordered]@{
         assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
+        packageVersions = @{}; addToVcc = $false
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -50,6 +51,11 @@ function Get-AppSettings {
             foreach ($k in @($s.Keys)) { if ($null -ne $j.$k) { $s[$k] = $j.$k } }
         } catch { }
     }
+    # Pinned package versions: id -> version ('' or missing = newest compatible).
+    $pins = @{}
+    if ($s.packageVersions) { foreach ($p in $s.packageVersions.PSObject.Properties) { if ($p.Name -notin 'Keys', 'Values', 'Count', 'IsReadOnly', 'IsFixedSize', 'SyncRoot', 'IsSynchronized') { $pins[$p.Name] = [string]$p.Value } } }
+    if ($s.packageVersions -is [hashtable]) { $pins = $s.packageVersions }
+    $s.packageVersions = $pins
     # The installer's "check for updates" tick, until the person changes it in the app.
     if (-not (Test-Path $SettingsFile)) {
         try { $s.autoUpdate = [bool](Get-ItemPropertyValue 'HKCU:\Software\Mouseembler' -Name AutoUpdate -ErrorAction Stop) } catch { }
@@ -204,7 +210,7 @@ function Test-Range([string]$version, [string]$range) {
     return $false
 }
 
-function Get-VpmIndex {
+function Get-VpmIndex([switch]$PreferCache) {
     # The package listings from each package's own repository, cached so a build still works offline.
     $index = @{}
     $cache = Join-Path $DataDir 'vpm'
@@ -212,10 +218,12 @@ function Get-VpmIndex {
     foreach ($name in $VpmRepos.Keys) {
         $file = Join-Path $cache "$name.json"
         try {
+            if ($PreferCache -and (Test-Path $file)) { throw 'cached' }
             Invoke-WebRequest $VpmRepos[$name] -OutFile "$file.part" -UseBasicParsing -UserAgent "Mouseembler/$AppVersion" -TimeoutSec 60
             Move-Item "$file.part" $file -Force
         } catch {
-            if (Test-Path $file) { Write-Step "  $name repository unreachable; using the copy from $((Get-Item $file).LastWriteTime.ToString('d MMM'))" }
+            if ($PreferCache -and (Test-Path $file)) { }
+            elseif (Test-Path $file) { Write-Step "  $name repository unreachable; using the copy from $((Get-Item $file).LastWriteTime.ToString('d MMM'))" }
             else { throw "Could not download the $name package list ($($VpmRepos[$name])): $($_.Exception.Message)" }
         }
         try { $repo = Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json } catch { continue }
@@ -229,9 +237,21 @@ function Get-VpmIndex {
     return $index
 }
 
-function Resolve-VpmPackages($index, [string[]]$roots, [string]$unityVersion) {
+# Versions of a package that work with the VRChat Unity version, newest first (for the version pickers).
+function Get-CompatibleVersions($index, [string]$id) {
+    if (-not $index.ContainsKey($id)) { return @() }
+    $unity = ConvertTo-SemVer (($UnityVersion -split 'f')[0])
+    $index[$id].Keys |
+        Where-Object { -not (ConvertTo-SemVer $_).Pre } |
+        Where-Object { $u = $index[$id][$_].unity; -not $u -or (Compare-SemVer (ConvertTo-SemVer $u) $unity) -le 0 } |
+        Sort-Object -Property @{ Expression = { $s = ConvertTo-SemVer $_; '{0:D6}{1:D6}{2:D6}' -f $s.Major, $s.Minor, $s.Patch } } -Descending
+}
+
+function Resolve-VpmPackages($index, [string[]]$roots, [string]$unityVersion, $pins = @{}) {
     $unity = ConvertTo-SemVer (($unityVersion -split 'f')[0])
     $constraints = @{}
+    # A pinned version is an exact requirement; anything not pinned gets the newest version that fits.
+    foreach ($id in @($pins.Keys)) { if ($pins[$id]) { $constraints[$id] = @([string]$pins[$id]) } }
     for ($round = 0; $round -lt 10; $round++) {
         $chosen = [ordered]@{}
         $queue = New-Object System.Collections.Queue
@@ -388,8 +408,11 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     }
 
     Write-Step "Resolving VRChat SDK, Modular Avatar, AAO and Meshia"
+    $appSettings = Get-AppSettings
+    $pins = $appSettings.packageVersions
+    foreach ($id in @($pins.Keys)) { if ($pins[$id]) { Write-Step "  $id pinned to $($pins[$id]) (Settings > Packages)" } }
     $index = Get-VpmIndex
-    $chosen = Resolve-VpmPackages $index $RootPackages $UnityVersion
+    $chosen = Resolve-VpmPackages $index $RootPackages $UnityVersion $pins
     foreach ($id in $chosen.Keys) { Install-VpmPackage $index $id $chosen[$id] $projectDir }
 
     $vpm = [ordered]@{ dependencies = [ordered]@{}; locked = [ordered]@{} }
@@ -443,6 +466,9 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         Write-Line ''
         Get-Content $report -Encoding utf8 | ForEach-Object { Write-Line $_ }
     }
+    if ($appSettings.addToVcc) {
+        try { Write-Step (Add-ToVccProjects $projectDir) } catch { Write-Step "  Could not add the project to the VCC / ALCOM list: $($_.Exception.Message)" }
+    }
     Write-Step "Done. Project: $projectDir"
     return @{ ProjectDir = $projectDir; Unity = $unity }
 }
@@ -478,6 +504,34 @@ function Get-UnityForProject([string]$projectDir) {
     Get-CimInstance Win32_Process -Filter "Name='Unity.exe'" -ErrorAction SilentlyContinue | Where-Object {
         $_.CommandLine -and $_.CommandLine.IndexOf($want, [StringComparison]::OrdinalIgnoreCase) -ge 0
     }
+}
+
+# The VCC and ALCOM share one project list: "userProjects" in the VCC's settings.json, which both copy into
+# their own database when they start. The path is added as text, so nothing else in the file changes.
+function Test-VccInstalled { Test-Path (Join-Path $VccDir 'settings.json') }
+
+function Add-ToVccProjects([string]$projectDir) {
+    $file = Join-Path $VccDir 'settings.json'
+    if (-not (Test-Path $file)) { return "  The VCC / ALCOM is not set up on this PC; project not added to its list." }
+    $full = [IO.Path]::GetFullPath($projectDir).TrimEnd('\')
+    $text = [IO.File]::ReadAllText($file)
+    $json = $text | ConvertFrom-Json
+    if (@($json.userProjects) | Where-Object { $_ -and ([IO.Path]::GetFullPath($_).TrimEnd('\')) -ieq $full }) { return "  Already in the VCC / ALCOM project list." }
+    $escaped = ($full | ConvertTo-Json)   # a quoted, escaped JSON string
+    $m = [regex]::Match($text, '"userProjects"\s*:\s*\[')
+    if ($m.Success) {
+        $after = $text.Substring($m.Index + $m.Length)
+        $sep = if ($after -match '^\s*\]') { '' } else { ',' }
+        $text = $text.Insert($m.Index + $m.Length, "`r`n    $escaped$sep")
+    } else {
+        $i = $text.IndexOf('{')
+        $text = $text.Insert($i + 1, "`r`n  `"userProjects`": [ $escaped ],")
+    }
+    $null = $text | ConvertFrom-Json   # never write a file the VCC could not read
+    Copy-Item $file "$file.mouseembler-backup" -Force
+    [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding($false)))
+    $running = @(Get-Process -Name 'CreatorCompanion', 'ALCOM', 'vrc-get-gui', 'alcom' -ErrorAction SilentlyContinue)
+    return "  Added to the VCC / ALCOM project list." + $(if ($running) { ' Restart the VCC / ALCOM to see it.' })
 }
 
 # ---------------------------------------------------------------- updates
