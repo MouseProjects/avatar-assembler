@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
@@ -62,6 +62,9 @@ namespace Miffin.AvatarAssembler
 
         [Tooltip("Add AAO Trace And Optimize to the avatar (needs AAO Avatar Optimizer in the project).")]
         public bool autoOptimize = true;
+
+        [Tooltip("Set up the VRChat SDK's built-in face and eye tracking on the avatar descriptor: picks the face mesh and fills the tracking keys from its blendshapes.")]
+        public bool faceTracking;
 
         [Tooltip("Reduce polygons at upload with Meshia to this many triangles on PC (0 = off). 70,000 is the PC Good limit.")]
         public int pcTriangleTarget = 70000;
@@ -153,6 +156,7 @@ namespace Miffin.AvatarAssembler
             EditorGUILayout.PropertyField(_so.FindProperty("pcShaderMode"), new GUIContent("PC shaders"));
             EditorGUILayout.PropertyField(_so.FindProperty("outfitMenu"), new GUIContent("Outfit menu"));
             EditorGUILayout.PropertyField(_so.FindProperty("autoOptimize"), new GUIContent("Optimise with AAO"));
+            EditorGUILayout.PropertyField(_so.FindProperty("faceTracking"), new GUIContent("Face and eye tracking"));
             EditorGUILayout.PropertyField(_so.FindProperty("pcTriangleTarget"), new GUIContent("PC triangle target"));
 
             EditorGUILayout.Space();

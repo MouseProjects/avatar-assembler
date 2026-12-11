@@ -104,10 +104,11 @@ namespace Miffin.AvatarAssembler
                 return null;
             }
 
-            var folder = RecipeFolder(recipe);
+            var folder = RankContext.OutputFolder ?? RecipeFolder(recipe);
             EnsureFolder(folder);
             var rankSuffix = RankContext.Current != null ? "_" + RankContext.Current.name : "";
-            var scenePath = $"{folder}/{SafeName(recipe.AvatarName)}_{target.SceneSuffix}{rankSuffix}.unity";
+            var tag = string.IsNullOrEmpty(RankContext.SceneTag) ? "" : "_" + SafeName(RankContext.SceneTag);
+            var scenePath = $"{folder}/{SafeName(recipe.AvatarName)}{tag}_{target.SceneSuffix}{rankSuffix}.unity";
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
             var placed = new List<PlacedPart>();

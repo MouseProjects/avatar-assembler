@@ -26,6 +26,16 @@ namespace Miffin.AvatarAssembler
             public List<string> shaderPaths = new List<string>();
             public List<string> ranks = new List<string> { "Excellent", "Good", "Medium", "Poor", "Full" };
             public string openRank = "Good";
+            /// <summary>Package (path or file name) of the outfit worn in the Excellent and Good scenes.</summary>
+            public string rankOutfit;
+            /// <summary>Make a full set of rank scenes for every outfit, each outfit in its own folder.</summary>
+            public bool allOutfits;
+            /// <summary>2 or 3 outfits (paths or file names) put on one avatar together, on menu toggles.</summary>
+            public List<string> comboOutfits = new List<string>();
+            /// <summary>The rank the combined avatar aims for. It may land lower; the report says what it got.</summary>
+            public string comboRank = "Good";
+            /// <summary>Set up the SDK's built-in face and eye tracking.</summary>
+            public bool faceTracking;
         }
 
         [Serializable]
@@ -119,6 +129,8 @@ namespace Miffin.AvatarAssembler
 
                 File.WriteAllText(PlanPath, JsonUtility.ToJson(plan, true));
                 Log($"Planned {plan.avatars.Count} avatar(s), {plan.avatars.Sum(a => a.parts.Count)} part(s); importing {queue.packages.Count} package(s).");
+                var skipped = queue.DropAlreadyImported();
+                if (skipped > 0) Log($"{skipped} package(s) were already imported into this project earlier; skipping them.");
                 queue.Save();
                 ImportQueue.Resume();
             }
@@ -149,6 +161,34 @@ namespace Miffin.AvatarAssembler
 
             public void Save() => File.WriteAllText(QueuePath, JsonUtility.ToJson(this, true));
 
+            // Packages already imported into this project (file name and size), so rebuilding an existing project
+            // with other options does not import everything again.
+            [Serializable] private class ImportedList { public List<string> keys = new List<string>(); }
+            private static string ImportedPath => Path.Combine(Dir, "imported.json");
+            private static string Key(string path) { try { return Path.GetFileName(path) + "|" + new FileInfo(path).Length; } catch { return path; } }
+            private static ImportedList LoadImported() =>
+                File.Exists(ImportedPath) ? JsonUtility.FromJson<ImportedList>(File.ReadAllText(ImportedPath)) ?? new ImportedList() : new ImportedList();
+
+            public int DropAlreadyImported()
+            {
+                var done = new HashSet<string>(LoadImported().keys);
+                var dropped = 0;
+                for (var i = packages.Count - 1; i >= 0; i--)
+                {
+                    if (!done.Contains(Key(packages[i]))) continue;
+                    packages.RemoveAt(i); labels.RemoveAt(i); dropped++;
+                }
+                return dropped;
+            }
+
+            private static void MarkImported(string path)
+            {
+                var list = LoadImported();
+                var key = Key(path);
+                if (!list.keys.Contains(key)) list.keys.Add(key);
+                File.WriteAllText(ImportedPath, JsonUtility.ToJson(list, true));
+            }
+
             private static ImportQueue Load() =>
                 File.Exists(QueuePath) ? JsonUtility.FromJson<ImportQueue>(File.ReadAllText(QueuePath)) : null;
 
@@ -175,6 +215,7 @@ namespace Miffin.AvatarAssembler
             {
                 var q = Load();
                 if (q == null) return;
+                if (ok && q.next > 0 && q.next <= q.packages.Count) MarkImported(q.packages[q.next - 1]);
                 q.currentDone = true;
                 q.Save();
                 EditorApplication.delayCall += StartNext;
@@ -214,12 +255,14 @@ namespace Miffin.AvatarAssembler
             {
                 var config = LoadConfig();
                 LibraryIndex.UseProjectLocalIndex();
+                AssemblerSettings.instance.faceTracking = config.faceTracking;
                 var plan = JsonUtility.FromJson<Plan>(File.ReadAllText(PlanPath));
                 var target = TargetRegistry.Get(AvatarTargets.PcVrchat);
                 if (target == null) { Fail("The VRChat Avatars SDK is missing from the project."); return; }
 
                 var report = new StringBuilder();
                 string openScene = null;
+                var openSceneIsRank = false;
                 var scenes = 0;
                 foreach (var planned in plan.avatars)
                 {
@@ -227,15 +270,74 @@ namespace Miffin.AvatarAssembler
                     if (recipe == null) continue;
                     report.AppendLine($"== {recipe.AvatarName} (PC VRChat) ==");
 
-                    foreach (var rankName in config.ranks)
+                    // A build is a list of (outfit, rank) scenes. Normally: every rank once, in the recipe folder.
+                    // "All outfits": a full set of ranks for each outfit, in <avatar>/<outfit>/<platform>/, plus one
+                    // Full scene with every outfit on toggles in <avatar>/All Outfits/<platform>/.
+                    var outfits = recipe.data.parts.Where(p => p.kind == AssetKind.Outfit).ToList();
+                    var variants = new List<(RecipePart outfit, string rankName, string folder, List<RecipePart> combo)>();
+                    var avatarFolder = TargetSceneUtility.RecipeFolder(recipe);
+                    if (config.allOutfits && outfits.Count > 0)
+                    {
+                        foreach (var o in outfits)
+                            foreach (var r in config.ranks)
+                                variants.Add((o, r, $"{avatarFolder}/{TargetSceneUtility.SafeName(o.Label)}/{target.SceneSuffix}", null));
+                        if (outfits.Count > 1 && config.ranks.Any(r => string.Equals(r, "Full", StringComparison.OrdinalIgnoreCase)))
+                            variants.Add((null, "Full", $"{avatarFolder}/All Outfits/{target.SceneSuffix}", null));
+                    }
+                    else
+                    {
+                        foreach (var r in config.ranks) variants.Add((null, r, null, null));
+                    }
+
+                    // Combined outfits: 2 or 3 chosen outfits on one avatar (switched in the menu), aimed at the chosen rank.
+                    var combo = (config.comboOutfits ?? new List<string>())
+                        .Select(c => outfits.FirstOrDefault(p => SamePackage(p.libraryPath, c)))
+                        .Where(p => p != null).Distinct().ToList();
+                    if (combo.Count >= 2)
+                    {
+                        var comboName = string.Join(" + ", combo.Select(p => p.Label));
+                        variants.Add((null, string.IsNullOrEmpty(config.comboRank) ? "Good" : config.comboRank,
+                            $"{avatarFolder}/Combined/{TargetSceneUtility.SafeName(comboName)}/{target.SceneSuffix}", combo));
+                    }
+                    else if ((config.comboOutfits?.Count ?? 0) > 0)
+                        report.AppendLine($"Combined outfits skipped: only {combo.Count} of the chosen outfits were found in the avatar folder (needs 2 or 3).");
+
+                    Log($"Building {variants.Count} scene(s) for {recipe.AvatarName}.");
+                    foreach (var (variantOutfit, rankName, variantFolder, comboParts) in variants)
                     {
                         var rank = RankBudget.PcByName(rankName);
                         if (rank == null) continue;
+                        if (comboParts != null) rank = rank.ForCombined();
                         RankContext.Current = rank;
-                        // VRChat counts hidden outfits too, so a ranked scene carries one outfit (the default,
-                        // switchable with the base's own clothes) and no accessories. Full keeps everything.
-                        var firstOutfit = recipe.data.parts.FirstOrDefault(p => p.kind == AssetKind.Outfit);
-                        foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit;
+                        RankContext.OutputFolder = variantFolder;
+                        RankContext.SceneTag = variantFolder == null ? null
+                            : comboParts != null ? "Combined" : variantOutfit?.Label ?? "All Outfits";
+                        if (variantFolder != null) TargetSceneUtility.EnsureFolder(variantFolder);
+                        if (comboParts != null)
+                        {
+                            // The first chosen outfit is the default; the others are menu toggles. No accessories.
+                            foreach (var p in recipe.data.parts) p.enabled = comboParts.Contains(p);
+                            var ordered = comboParts.Concat(recipe.data.parts.Where(p => !comboParts.Contains(p))).ToList();
+                            recipe.data.parts.Clear();
+                            recipe.data.parts.AddRange(ordered);
+                            Log($"{rank.name}: combined outfits {string.Join(" + ", comboParts.Select(p => p.Label))} (aiming for {rank.name})");
+                        }
+                        else if (variantOutfit != null)
+                        {
+                            // One outfit's own scene: only that outfit, plus accessories when the rank is unlimited.
+                            foreach (var p in recipe.data.parts)
+                                p.enabled = p == variantOutfit || (rank.Unlimited && p.kind != AssetKind.Outfit);
+                            Log($"{rank.name}: outfit {variantOutfit.Label}");
+                        }
+                        else
+                        {
+                            // VRChat counts hidden outfits too, so a ranked scene carries one outfit (the default,
+                            // switchable with the base's own clothes) and no accessories. Full keeps everything.
+                            var firstOutfit = outfits.FirstOrDefault();
+                            if (rank.singleOutfit && !string.IsNullOrEmpty(config.rankOutfit))
+                                firstOutfit = outfits.FirstOrDefault(p => SamePackage(p.libraryPath, config.rankOutfit)) ?? firstOutfit;
+                            foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit;
+                        }
                         try
                         {
                             var result = target.Generate(recipe);
@@ -244,7 +346,8 @@ namespace Miffin.AvatarAssembler
                             var errors = result.checks.Where(c => c.severity == CheckSeverity.Error).ToList();
 
                             var measured = Measure(recipe.AvatarName);
-                            var line = $"{rank.name,-10} {result.scenePath}  ->  measured {measured?.overall ?? "not measured"}";
+                            var label = RankContext.SceneTag == null ? rank.name : $"{RankContext.SceneTag} / {rank.name}";
+                            var line = $"{label,-10} {result.scenePath}  ->  measured {measured?.overall ?? "not measured"}";
                             report.AppendLine(line);
                             Log("RESULT " + line);
                             if (measured != null)
@@ -252,12 +355,17 @@ namespace Miffin.AvatarAssembler
                             foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);
 
                             if (!string.IsNullOrEmpty(result.scenePath)) scenes++;
-                            if (string.Equals(rank.name, config.openRank, StringComparison.OrdinalIgnoreCase) || openScene == null)
+                            if ((string.Equals(rank.name, config.openRank, StringComparison.OrdinalIgnoreCase) && !openSceneIsRank) || openScene == null)
+                            {
+                                openSceneIsRank |= string.Equals(rank.name, config.openRank, StringComparison.OrdinalIgnoreCase);
                                 openScene = result.scenePath;
+                            }
                         }
                         finally
                         {
                             RankContext.Current = null;
+                            RankContext.OutputFolder = null;
+                            RankContext.SceneTag = null;
                             foreach (var p in recipe.data.parts) p.enabled = true;
                         }
                     }
@@ -284,6 +392,16 @@ namespace Miffin.AvatarAssembler
                 Debug.LogException(e);
                 Fail(e.Message);
             }
+        }
+
+        /// <summary>True when two package paths name the same package (a zip and the package extracted from it count as one).</summary>
+        private static bool SamePackage(string a, string b)
+        {
+            string Stem(string p) => Regex.Replace(Path.GetFileNameWithoutExtension((p ?? "").Replace('\\', '/').TrimEnd('/')).ToLowerInvariant(), @"^\d+\.\s*", "");
+            if (string.Equals(a?.Replace('\\', '/'), b?.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)) return true;
+            var sa = Stem(a);
+            var sb = Stem(b);
+            return sa.Length > 0 && sb.Length > 0 && (sa.Contains(sb) || sb.Contains(sa));
         }
 
         private static RankMeasurement Measure(string avatarName)

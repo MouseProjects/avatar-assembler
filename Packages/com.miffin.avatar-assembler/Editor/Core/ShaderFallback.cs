@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
@@ -142,7 +142,7 @@ namespace Miffin.AvatarAssembler
                     $"{map.Count - withTexture} Poiyomi material(s) have no main texture. Set it by hand in {folder}.");
         }
 
-        private static bool WantsCutout(Material source, string originalShader)
+        internal static bool WantsCutout(Material source, string originalShader)
         {
             var n = source.name.ToLowerInvariant();
             if (n.Contains("alpha") || n.Contains("transparent") || n.Contains("cutout") || n.Contains("lash")) return true;
@@ -154,7 +154,7 @@ namespace Miffin.AvatarAssembler
         }
 
         // The same values Poiyomi's own "Rendering Preset" dropdown sets (Opaque = 0, Cutout = 1).
-        private static void SetOpaque(Material m)
+        internal static void SetOpaque(Material m)
         {
             Set(m, "_Mode", 0);
             Set(m, "_AlphaForceOpaque", 1);
@@ -164,7 +164,7 @@ namespace Miffin.AvatarAssembler
             m.renderQueue = 2000;
         }
 
-        private static void SetCutout(Material m, Material source)
+        internal static void SetCutout(Material m, Material source)
         {
             Set(m, "_Mode", 1);
             Set(m, "_AlphaForceOpaque", 0);

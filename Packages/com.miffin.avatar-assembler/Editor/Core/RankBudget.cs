@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 
 namespace Miffin.AvatarAssembler
@@ -21,6 +21,10 @@ namespace Miffin.AvatarAssembler
         public int skinnedMeshes;
         public int meshes;
         public int bones;
+        /// <summary>One outfit worn all the time (no outfit menu), base clothes removed, textures atlased.</summary>
+        public bool singleOutfit;
+        /// <summary>Textures packed into atlases and visible meshes merged (on for Excellent and Good).</summary>
+        public bool atlas;
 
         public bool Unlimited => triangles == 0;
 
@@ -28,13 +32,13 @@ namespace Miffin.AvatarAssembler
         public static readonly RankBudget PcExcellent = new RankBudget
         {
             name = "Excellent", triangles = 32000, physBones = 4, physBoneTransforms = 16, colliders = 4,
-            collisionChecks = 32, materialSlots = 4, skinnedMeshes = 1, meshes = 4, bones = 75,
+            collisionChecks = 32, materialSlots = 4, skinnedMeshes = 1, meshes = 4, bones = 75, singleOutfit = true, atlas = true,
         };
 
         public static readonly RankBudget PcGood = new RankBudget
         {
             name = "Good", triangles = 70000, physBones = 8, physBoneTransforms = 64, colliders = 8,
-            collisionChecks = 64, materialSlots = 8, skinnedMeshes = 2, meshes = 8, bones = 150,
+            collisionChecks = 64, materialSlots = 8, skinnedMeshes = 2, meshes = 8, bones = 150, singleOutfit = true, atlas = true,
         };
 
         public static readonly RankBudget PcMedium = new RankBudget
@@ -54,6 +58,18 @@ namespace Miffin.AvatarAssembler
 
         public static IReadOnlyList<RankBudget> PcRanks { get; } = new[] { PcExcellent, PcGood, PcMedium, PcPoor, PcFull };
 
+        /// <summary>
+        /// The same limits for an avatar that carries several outfits on toggles (the combined-outfit scene):
+        /// no single-outfit mode, but still atlased and merged when the rank is tight.
+        /// </summary>
+        public RankBudget ForCombined()
+        {
+            var r = (RankBudget)MemberwiseClone();
+            r.singleOutfit = false;
+            r.atlas = !Unlimited && materialSlots <= 16;
+            return r;
+        }
+
         public static RankBudget PcByName(string n)
         {
             foreach (var r in PcRanks)
@@ -66,6 +82,13 @@ namespace Miffin.AvatarAssembler
     public static class RankContext
     {
         public static RankBudget Current;
+
+        /// <summary>
+        /// When set (the "all outfits" build), scenes and per-rank assets go in this folder instead of the
+        /// recipe folder, and <see cref="SceneTag"/> is added to the scene name.
+        /// </summary>
+        public static string OutputFolder;
+        public static string SceneTag;
     }
 
     /// <summary>What a generated avatar measures after a full NDMF build, as VRChat would rate it.</summary>

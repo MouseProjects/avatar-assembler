@@ -27,9 +27,31 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
         public void Process(AssembleContext ctx)
         {
+            var outfits = ctx.parts.Where(p => p.part.kind == AssetKind.Outfit && p.instance != null).ToList();
+
+            // Excellent / Good: the chosen outfit is worn all the time and the base's own clothes are left out
+            // of the upload (EditorOnly), so everything left can be merged into one mesh.
+            if (RankContext.Current != null && RankContext.Current.singleOutfit)
+            {
+                var placed = new HashSet<GameObject>(ctx.parts.Select(p => p.instance));
+                var removed = BaseClothes(ctx.root, placed);
+                if (outfits.Count > 0)
+                {
+                    foreach (var go in removed)
+                    {
+                        go.SetActive(false);
+                        go.tag = "EditorOnly";
+                    }
+                }
+                ctx.result.Add(CheckSeverity.Ok, outfits.Count > 0
+                    ? $"{RankContext.Current.name}: wearing {Clean(outfits[0].instance.name)} only, no outfit menu. Left out of the upload: " +
+                      (removed.Count == 0 ? "nothing" : string.Join(", ", removed.Select(g => g.name))) + "."
+                    : $"{RankContext.Current.name}: no outfit; the base's own clothes are kept.");
+                return;
+            }
+
             if (!AssemblerSettings.instance.outfitMenu) return;
 
-            var outfits = ctx.parts.Where(p => p.part.kind == AssetKind.Outfit && p.instance != null).ToList();
             var accessories = ctx.parts.Where(p => p.part.kind == AssetKind.Accessory && p.instance != null).ToList();
             var placedRoots = new HashSet<GameObject>(ctx.parts.Select(p => p.instance));
 

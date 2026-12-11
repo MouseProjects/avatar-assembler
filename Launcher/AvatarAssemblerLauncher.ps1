@@ -22,6 +22,15 @@ param(
     [string]$ProjectsFolder,
     [string]$ProjectName,
     [string]$UnityPath,
+    # The outfit worn in the Excellent and Good scenes (path relative to -Assets, or a file name).
+    [string]$RankOutfit,
+    # Set up the VRChat SDK's built-in face and eye tracking on the avatar.
+    [switch]$FaceTracking,
+    # Make a full set of rank scenes for every outfit (folders: <avatar>\<outfit>\<platform>).
+    [switch]$AllOutfits,
+    # 2 or 3 outfits (joined with |) to put on one avatar together, and the rank to aim for.
+    [string]$ComboOutfits,
+    [string]$ComboRank = 'Good',
     [switch]$OpenWhenDone,
     # Prints the package versions a build would install, and stops.
     [switch]$ResolveOnly
@@ -42,7 +51,7 @@ function Write-Step([string]$text) { Write-Line ("[{0:HH:mm:ss}] {1}" -f (Get-Da
 # ---------------------------------------------------------------- settings
 
 function Get-LauncherSettings {
-    $s = [ordered]@{ assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = '' }
+    $s = [ordered]@{ assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false }
     if (Test-Path $SettingsFile) {
         try {
             $j = Get-Content $SettingsFile -Raw | ConvertFrom-Json
@@ -234,23 +243,40 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
     $deadline = (Get-Date).AddMinutes($timeoutMinutes)
     $seen = 0
-    while (-not $p.HasExited) {
-        Start-Sleep -Seconds 3
-        if ((Get-Date) -gt $deadline) { Stop-Process -Id $p.Id -Force; throw "Unity took longer than $timeoutMinutes minutes and was stopped. See $log" }
-        if (Test-Path $log) {
-            $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
-            for ($i = $seen; $i -lt $lines.Count; $i++) {
-                if ($lines[$i] -match '^\[Avatar Assembler\] (.*)$') { Write-Step ("  " + $Matches[1]) }
-            }
-            $seen = $lines.Count
+    $reader = $null
+    $imported = 0
+    $lastAsset = ''
+    $lastStatus = ''
+    $readNew = {
+        # Reads only what Unity added to its log since last time; the log grows to tens of MB.
+        if (-not $script:aaReader -and (Test-Path $log)) {
+            $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
+            $script:aaReader = New-Object IO.StreamReader($fs)
+        }
+        $r = $script:aaReader
+        if (-not $r) { return }
+        while ($null -ne ($line = $r.ReadLine())) {
+            if ($line -match '^\[Avatar Assembler\] (.*)$') { Write-Step ("  " + $Matches[1]) }
+            elseif ($line -match '^Start importing (.+?) using Guid') { $script:aaImported++; $script:aaLast = $Matches[1] }
+            elseif ($line -match 'Compiling|Reloading assemblies|script compilation') { $script:aaLast = 'compiling scripts' }
         }
     }
+    $script:aaReader = $null; $script:aaImported = 0; $script:aaLast = ''
+    $started = Get-Date
+    while (-not $p.HasExited) {
+        Start-Sleep -Seconds 2
+        if ((Get-Date) -gt $deadline) { Stop-Process -Id $p.Id -Force; throw "Unity took longer than $timeoutMinutes minutes and was stopped. See $log" }
+        & $readNew
+        $last = $script:aaLast
+        if ($last.Length -gt 70) { $last = '...' + $last.Substring($last.Length - 67) }
+        $status = "@@STATUS Unity working {0:mm\:ss} | {1:N0} files imported | {2}" -f ((Get-Date) - $started), $script:aaImported, $last
+        if ($status -ne $lastStatus) { Write-Line $status; $lastStatus = $status }
+    }
     $p.WaitForExit()
+    Start-Sleep -Milliseconds 500
+    & $readNew
+    if ($script:aaReader) { $script:aaReader.Dispose(); $script:aaReader = $null }
     if (Test-Path $log) {
-        $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
-        for ($i = $seen; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match '^\[Avatar Assembler\] (.*)$') { Write-Step ("  " + $Matches[1]) }
-        }
         $errors = Select-String -Path $log -Pattern 'error CS\d+' | Select-Object -First 5
         foreach ($e in $errors) { Write-Step ("  compile error: " + $e.Line) }
     }
@@ -263,7 +289,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     }
 }
 
-function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath) {
+function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath, [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good') {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
@@ -313,7 +339,16 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         shaderPaths  = @($shaders | Where-Object { $_ -and $_.Trim() })
         ranks        = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
         openRank     = 'Good'
+        rankOutfit   = $rankOutfit
+        faceTracking = $faceTracking
+        allOutfits   = $allOutfits
+        comboOutfits = @($comboOutfits | Where-Object { $_ })
+        comboRank    = $comboRank
     }
+    if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits ($comboRank target): $($comboOutfits -join ' + ')" }
+    if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }
+    elseif ($rankOutfit) { Write-Step "Excellent and Good scenes will wear: $rankOutfit" }
+    if ($faceTracking) { Write-Step "Face and eye tracking: on (VRChat SDK built-in Face Tracking)" }
     ($config | ConvertTo-Json) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
 
     Write-Step "Step 1 of 2: importing shaders and avatar packages (Unity runs in the background; this takes a while)"
@@ -328,6 +363,34 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     }
     Write-Step "Done. Project: $projectDir"
     return @{ ProjectDir = $projectDir; Unity = $unity }
+}
+
+# Outfit packages in the avatar folder, for the Excellent / Good picker. A zip and the package extracted
+# from it are listed once (the extracted one, which is what gets imported).
+function Get-OutfitCandidates([string]$assets) {
+    if (-not $assets -or -not (Test-Path $assets)) { return @() }
+    $root = (Resolve-Path $assets).Path.TrimEnd('\')
+    $files = Get-ChildItem $root -Recurse -File -Include *.unitypackage, *.zip -ErrorAction SilentlyContinue |
+        Where-Object {
+            $rel = $_.FullName.Substring($root.Length).ToLowerInvariant()
+            ($rel -match 'outfit|oufit|clothes|clothing|costume|衣装') -and ($rel -notmatch 'psd|material|texture|matpack|poi\.|poiyomi|liltoon')
+        }
+    $byStem = @{}
+    foreach ($f in $files) {
+        $stem = ($f.BaseName.ToLowerInvariant() -replace '^\d+\.\s*', '')
+        if (-not $byStem.ContainsKey($stem) -or $f.Extension -eq '.unitypackage') { $byStem[$stem] = $f }
+    }
+    # Drop a zip when a loose package's name is part of the zip's name (e.g. Gothic_Punk_K_V1.1.0.zip and
+    # Gothic_Punk_K.unitypackage).
+    $loose = @($byStem.Values | Where-Object { $_.Extension -eq '.unitypackage' } | ForEach-Object { $_.BaseName.ToLowerInvariant() -replace '[^a-z0-9]', '' })
+    $keep = foreach ($f in $byStem.Values) {
+        if ($f.Extension -eq '.unitypackage') { $f; continue }
+        $stem = $f.BaseName.ToLowerInvariant() -replace '[^a-z0-9]', ''
+        $covered = $false
+        foreach ($l in $loose) { if ($stem.Contains($l) -or $l.Contains($stem)) { $covered = $true; break } }
+        if (-not $covered) { $f }
+    }
+    $keep | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1) }
 }
 
 function Open-Project([string]$unity, [string]$projectDir) {
@@ -350,7 +413,7 @@ if ($Run) {
     $s = Get-LauncherSettings
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
-        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath
+        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank
         if ($OpenWhenDone) { Open-Project $r.Unity $r.ProjectDir }
         exit 0
     } catch {
@@ -368,7 +431,8 @@ Add-Type -AssemblyName System.Drawing
 $settings = Get-LauncherSettings
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Avatar Assembler'
-$form.Size = New-Object System.Drawing.Size(820, 720)
+$form.Size = New-Object System.Drawing.Size(840, [Math]::Min(980, [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height - 20))
+$form.AutoScroll = $true
 $form.StartPosition = 'CenterScreen'
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
@@ -427,7 +491,56 @@ Add-Label 'Project name (made from the avatar folder name if left empty)'
 $nameBox = New-Object System.Windows.Forms.TextBox
 $nameBox.Location = New-Object System.Drawing.Point(12, $y); $nameBox.Width = 300
 $form.Controls.Add($nameBox); $y += 34
-$assetsBox.Add_TextChanged({ if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' } })
+Add-Label 'Outfit for the Excellent and Good scenes (worn all the time there; the base''s own clothes are removed), or All outfits'
+$outfitBox = New-Object System.Windows.Forms.ComboBox
+$outfitBox.DropDownStyle = 'DropDownList'
+$outfitBox.Location = New-Object System.Drawing.Point(12, $y); $outfitBox.Width = 680; $outfitBox.Anchor = 'Top,Left,Right'
+$form.Controls.Add($outfitBox); $y += 34
+$faceBox = New-Object System.Windows.Forms.CheckBox
+$faceBox.Text = 'Set up face and eye tracking (VRChat SDK built-in Face Tracking: picks the face mesh and fills the tracking keys)'
+$faceBox.Location = New-Object System.Drawing.Point(12, $y); $faceBox.Size = New-Object System.Drawing.Size(778, 22); $faceBox.Anchor = 'Top,Left,Right'
+$faceBox.Checked = [bool]$settings.faceTracking
+$form.Controls.Add($faceBox); $y += 30
+Add-Label 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu'
+$comboList = New-Object System.Windows.Forms.CheckedListBox
+$comboList.CheckOnClick = $true
+$comboList.Location = New-Object System.Drawing.Point(12, $y); $comboList.Size = New-Object System.Drawing.Size(560, 96); $comboList.Anchor = 'Top,Left,Right'
+$form.Controls.Add($comboList)
+$comboRankLabel = New-Object System.Windows.Forms.Label
+$comboRankLabel.Text = 'Aim for rank'; $comboRankLabel.Location = New-Object System.Drawing.Point(584, ($y + 2)); $comboRankLabel.AutoSize = $true; $comboRankLabel.Anchor = 'Top,Right'
+$form.Controls.Add($comboRankLabel)
+$comboRankBox = New-Object System.Windows.Forms.ComboBox
+$comboRankBox.DropDownStyle = 'DropDownList'; $comboRankBox.Location = New-Object System.Drawing.Point(584, ($y + 22)); $comboRankBox.Width = 120; $comboRankBox.Anchor = 'Top,Right'
+foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor') { [void]$comboRankBox.Items.Add($r) }
+$comboRankBox.SelectedItem = 'Good'
+$form.Controls.Add($comboRankBox)
+$comboWarn = New-Object System.Windows.Forms.Label
+$comboWarn.Location = New-Object System.Drawing.Point(584, ($y + 50)); $comboWarn.Size = New-Object System.Drawing.Size(206, 46); $comboWarn.Anchor = 'Top,Right'
+$comboWarn.Text = 'It may not reach this rank: VRChat counts hidden outfits too. It is optimised as close as it can get.'
+$form.Controls.Add($comboWarn)
+$comboList.Add_ItemCheck({
+    param($s, $e)
+    if ($e.NewValue -eq 'Checked' -and $comboList.CheckedItems.Count -ge 3) {
+        $e.NewValue = 'Unchecked'
+        [System.Windows.Forms.MessageBox]::Show('Pick up to 3 outfits to combine.', 'Avatar Assembler') | Out-Null
+    }
+})
+$y += 104
+$firstOutfitLabel = '(the first outfit found)'
+$allOutfitsLabel = '(All outfits: a scene for every rank of every outfit, one folder per outfit)'
+function Update-OutfitList {
+    $outfitBox.Items.Clear()
+    [void]$outfitBox.Items.Add($firstOutfitLabel)
+    [void]$outfitBox.Items.Add($allOutfitsLabel)
+    $comboList.Items.Clear()
+    foreach ($o in (Get-OutfitCandidates $assetsBox.Text)) { [void]$outfitBox.Items.Add($o); [void]$comboList.Items.Add($o) }
+    $outfitBox.SelectedIndex = 0
+}
+$assetsBox.Add_TextChanged({
+    if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
+    if ($assetsBox.Text -and (Test-Path $assetsBox.Text)) { Update-OutfitList }
+})
+Update-OutfitList
 
 Add-Label 'Unity editor (found automatically)'
 $unityGuess = try { Find-Unity $settings.unityPath } catch { '' }
@@ -445,12 +558,50 @@ $openBtn.Text = 'Open in Unity'; $openBtn.Location = New-Object System.Drawing.P
 $openBtn.Enabled = $false
 $form.Controls.AddRange(@($buildBtn, $openBtn)); $y += 42
 
+# Overall progress and a live line from Unity, so it is clear the build has not frozen.
+$progress = New-Object System.Windows.Forms.ProgressBar
+$progress.Location = New-Object System.Drawing.Point(12, $y); $progress.Size = New-Object System.Drawing.Size(778, 18)
+$progress.Anchor = 'Top,Left,Right'; $progress.Minimum = 0; $progress.Maximum = 100
+$form.Controls.Add($progress); $y += 24
+$stepLabel = New-Object System.Windows.Forms.Label
+$stepLabel.Location = New-Object System.Drawing.Point(12, $y); $stepLabel.Size = New-Object System.Drawing.Size(778, 18)
+$stepLabel.Anchor = 'Top,Left,Right'; $stepLabel.Text = 'Ready.'
+$form.Controls.Add($stepLabel); $y += 20
+$liveLabel = New-Object System.Windows.Forms.Label
+$liveLabel.Location = New-Object System.Drawing.Point(12, $y); $liveLabel.Size = New-Object System.Drawing.Size(778, 18)
+$liveLabel.Anchor = 'Top,Left,Right'; $liveLabel.Text = ''
+$form.Controls.Add($liveLabel); $y += 26
+$script:buildStarted = $null
+$script:ranksDone = 0
+$script:scenesTotal = 5
+
+# Maps log lines to overall progress: setup 0-10%, imports 10-70%, scenes 70-100%.
+function Update-Progress([string]$line) {
+    $pct = $null
+    if ($line -match 'Resolving VRChat SDK') { $pct = 3; $stepLabel.Text = 'Installing the VRChat SDK, Modular Avatar, AAO and Meshia' }
+    elseif ($line -match 'Step 1 of 2') { $pct = 10; $stepLabel.Text = 'Step 1 of 2: starting Unity and scanning the avatar folder' }
+    elseif ($line -match 'Importing (\d+)/(\d+): (.*)$') {
+        $pct = 10 + [int](60 * ([int]$Matches[1] - 1) / [int]$Matches[2])
+        $stepLabel.Text = "Step 1 of 2: importing package $($Matches[1]) of $($Matches[2]): $($Matches[3])"
+    }
+    elseif ($line -match 'Building (\d+) scene') { $script:scenesTotal = [Math]::Max(1, [int]$Matches[1]) }
+    elseif ($line -match 'Step 2 of 2') { $pct = 70; $script:ranksDone = 0; $stepLabel.Text = 'Step 2 of 2: building the rank scenes' }
+    elseif ($line -match '\] (Excellent|Good|Medium|Poor|Full) Ok: Placed base') { $stepLabel.Text = "Step 2 of 2: building the $($Matches[1]) scene ($($script:ranksDone + 1) of $($script:scenesTotal))" }
+    elseif ($line -match 'RESULT (.+?)\s+Assets/') {
+        $script:ranksDone++
+        $pct = 70 + [int](30 * $script:ranksDone / $script:scenesTotal)
+        $stepLabel.Text = "Step 2 of 2: $($Matches[1]) scene measured ($($script:ranksDone) of $($script:scenesTotal))"
+    }
+    elseif ($line -match '^\[\d\d:\d\d:\d\d\] Done\.') { $pct = 100; $stepLabel.Text = 'Done.' }
+    if ($null -ne $pct) { $progress.Value = [Math]::Max($progress.Value, [Math]::Min(100, $pct)) }
+}
+
 $logBox = New-Object System.Windows.Forms.TextBox
 $logBox.Multiline = $true; $logBox.ReadOnly = $true; $logBox.ScrollBars = 'Both'; $logBox.WordWrap = $false
 $logBox.Font = New-Object System.Drawing.Font('Consolas', 9)
 $logBox.Location = New-Object System.Drawing.Point(12, $y)
-$logBox.Size = New-Object System.Drawing.Size(778, (680 - $y - 40))
-$logBox.Anchor = 'Top,Bottom,Left,Right'
+$logBox.Size = New-Object System.Drawing.Size(778, [Math]::Max(200, (940 - $y - 40)))
+$logBox.Anchor = 'Top,Left,Right'
 $form.Controls.Add($logBox)
 
 $script:worker = $null
@@ -462,7 +613,12 @@ $timer.Interval = 1000
 $timer.Add_Tick({
     if ($script:logFile -and (Test-Path $script:logFile)) {
         $lines = @(Get-Content $script:logFile -Encoding utf8 -ErrorAction SilentlyContinue)
-        for ($i = $script:logSeen; $i -lt $lines.Count; $i++) { $logBox.AppendText($lines[$i] + "`r`n") }
+        for ($i = $script:logSeen; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ($line.StartsWith('@@STATUS ')) { $liveLabel.Text = $line.Substring(9); continue }
+            $logBox.AppendText($line + "`r`n")
+            Update-Progress $line
+        }
         $script:logSeen = $lines.Count
     }
     if ($script:worker -and $script:worker.HasExited) {
@@ -471,6 +627,9 @@ $timer.Add_Tick({
         $timer.Stop()
         $buildBtn.Enabled = $true
         $openBtn.Enabled = $ok
+        $mins = if ($script:buildStarted) { [int]((Get-Date) - $script:buildStarted).TotalMinutes } else { 0 }
+        if ($ok) { $progress.Value = 100; $stepLabel.Text = "Done in $mins min." } else { $stepLabel.Text = "Stopped after $mins min. See the log below." }
+        $liveLabel.Text = ''
         if ($ok) {
             Open-Project $unityBox.Text $script:lastProject
             $logBox.AppendText("`r`nAll done. Unity is opening the project. Log in to the VRChat SDK (VRChat SDK > Show Control Panel), pick a scene and upload.`r`n")
@@ -487,18 +646,33 @@ $buildBtn.Add_Click({
     }
     $shaderList = @($shaderBox.Lines | Where-Object { $_.Trim() })
     Save-LauncherSettings ([ordered]@{
-        assetsFolder = $assetsBox.Text; shaderPaths = $shaderList; projectsFolder = $projectsBox.Text; unityPath = $unityBox.Text })
+        assetsFolder = $assetsBox.Text; shaderPaths = $shaderList; projectsFolder = $projectsBox.Text; unityPath = $unityBox.Text; faceTracking = $faceBox.Checked })
 
     $name = if ($nameBox.Text) { $nameBox.Text } else { (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
     $script:lastProject = Join-Path $projectsBox.Text $name
     $script:logFile = Join-Path $env:TEMP ("AvatarAssembler-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
     $script:logSeen = 0
     $logBox.Clear()
+    $progress.Value = 0
+    $stepLabel.Text = 'Starting...'
+    $liveLabel.Text = ''
+    $script:buildStarted = Get-Date
 
     $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$ScriptPath`"", '-Run',
         '-Assets', "`"$($assetsBox.Text)`"", '-ProjectsFolder', "`"$($projectsBox.Text)`"", '-ProjectName', "`"$name`"",
         '-UnityPath', "`"$($unityBox.Text)`"")
     if ($shaderList.Count -gt 0) { $argsList += '-Shaders'; $argsList += "`"$($shaderList -join '|')`"" }
+    if ($outfitBox.SelectedItem -eq $allOutfitsLabel) { $argsList += '-AllOutfits' }
+    elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }
+    if ($faceBox.Checked) { $argsList += '-FaceTracking' }
+    if ($comboList.CheckedItems.Count -eq 1) {
+        [System.Windows.Forms.MessageBox]::Show('Tick at least 2 outfits to combine, or none.', 'Avatar Assembler') | Out-Null
+        return
+    }
+    if ($comboList.CheckedItems.Count -ge 2) {
+        $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
+        $argsList += '-ComboRank'; $argsList += [string]$comboRankBox.SelectedItem
+    }
 
     $script:worker = Start-Process powershell.exe -ArgumentList $argsList -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $script:logFile -RedirectStandardError ($script:logFile + '.err')
@@ -510,5 +684,75 @@ $buildBtn.Add_Click({
 $openBtn.Add_Click({
     if ($script:lastProject) { Open-Project $unityBox.Text $script:lastProject }
 })
+
+# ---------------------------------------------------------------- follow the Windows theme
+
+function Get-WindowsTheme {
+    $dark = $false
+    try {
+        $v = Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop
+        $dark = ($v -eq 0)
+    } catch { }
+    # Accent colour is stored as 0xAABBGGRR.
+    $accent = [System.Drawing.Color]::FromArgb(0, 120, 212)
+    try {
+        $a = [int64](Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -ErrorAction Stop) -band 0xFFFFFFFF
+        $accent = [System.Drawing.Color]::FromArgb([int]($a -band 0xFF), [int](($a -shr 8) -band 0xFF), [int](($a -shr 16) -band 0xFF))
+    } catch { }
+    if ($dark) {
+        return @{ Dark = $true; Back = [System.Drawing.Color]::FromArgb(32, 32, 32); Field = [System.Drawing.Color]::FromArgb(45, 45, 45)
+                  Text = [System.Drawing.Color]::FromArgb(240, 240, 240); Muted = [System.Drawing.Color]::FromArgb(190, 190, 190); Accent = $accent }
+    }
+    return @{ Dark = $false; Back = [System.Drawing.SystemColors]::Control; Field = [System.Drawing.SystemColors]::Window
+              Text = [System.Drawing.SystemColors]::ControlText; Muted = [System.Drawing.Color]::FromArgb(70, 70, 70); Accent = $accent }
+}
+
+Add-Type -Namespace AvatarAssembler -Name Dwm -MemberDefinition @'
+[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+'@
+
+function Set-Theme {
+    $t = Get-WindowsTheme
+    $form.BackColor = $t.Back
+    $form.ForeColor = $t.Text
+    foreach ($c in $form.Controls) {
+        switch ($c.GetType().Name) {
+            'Label' { $c.ForeColor = $t.Muted }
+            'CheckBox' { $c.ForeColor = $t.Text }
+            'CheckedListBox' { $c.BackColor = $t.Field; $c.ForeColor = $t.Text }
+            { $_ -in 'TextBox', 'ComboBox' } {
+                $c.BackColor = $t.Field; $c.ForeColor = $t.Text
+                if ($c -is [System.Windows.Forms.TextBox]) { $c.BorderStyle = 'FixedSingle' }
+                if ($c -is [System.Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat' }
+            }
+            'Button' {
+                $c.FlatStyle = 'Flat'
+                $c.FlatAppearance.BorderColor = $t.Accent
+                if ($c -eq $buildBtn) { $c.BackColor = $t.Accent; $c.ForeColor = [System.Drawing.Color]::White }
+                else { $c.BackColor = $t.Field; $c.ForeColor = $t.Text }
+            }
+        }
+    }
+    if ($form.IsHandleCreated) {
+        # Dark title bar on Windows 10 20H1+ and Windows 11 (attribute 20; 19 on older builds).
+        $on = [int]$t.Dark
+        if ([AvatarAssembler.Dwm]::DwmSetWindowAttribute($form.Handle, 20, [ref]$on, 4) -ne 0) {
+            [void][AvatarAssembler.Dwm]::DwmSetWindowAttribute($form.Handle, 19, [ref]$on, 4)
+        }
+    }
+}
+
+$form.Add_HandleCreated({ Set-Theme })
+# Switch live when the person changes light/dark mode or the accent colour in Windows Settings.
+$script:themeKey = ''
+$themeTimer = New-Object System.Windows.Forms.Timer
+$themeTimer.Interval = 2000
+$themeTimer.Add_Tick({
+    $t = Get-WindowsTheme
+    $key = "$($t.Dark)/$($t.Accent.ToArgb())"
+    if ($key -ne $script:themeKey) { $script:themeKey = $key; Set-Theme }
+})
+$themeTimer.Start()
+Set-Theme
 
 [void]$form.ShowDialog()

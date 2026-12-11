@@ -95,9 +95,12 @@ namespace Miffin.AvatarAssembler.VRChat
                 result.Add(CheckSeverity.Warning, "Over 70,000 triangles: Very Poor on PC.");
             else if (triangles > 70000)
                 result.Add(CheckSeverity.Info, "Over 70,000 triangles in the scene; Meshia reduces them at upload.");
-            if (skinned.Length > 16)
+            var merged = root.GetComponentsInChildren<MonoBehaviour>(true).Any(m => m != null && m.GetType().Name == "MergeSkinnedMesh");
+            if (merged)
+                result.Add(CheckSeverity.Info, "AAO Merge Skinned Mesh joins the visible meshes into one at upload.");
+            else if (skinned.Length > 16)
                 result.Add(CheckSeverity.Warning, "Over 16 skinned meshes: Very Poor on PC. AAO Avatar Optimizer can merge them.");
-            if (materialSlots > 32)
+            if (materialSlots > 32 && !merged)
                 result.Add(CheckSeverity.Warning, "Over 32 material slots: Very Poor on PC.");
             if (physBones > 32)
                 result.Add(CheckSeverity.Warning,
