@@ -393,7 +393,29 @@ function Get-OutfitCandidates([string]$assets) {
     $keep | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1) }
 }
 
+function Get-UnityForProject([string]$projectDir) {
+    $want = [IO.Path]::GetFullPath($projectDir).TrimEnd('\')
+    Get-CimInstance Win32_Process -Filter "Name='Unity.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.CommandLine -and $_.CommandLine.IndexOf($want, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    }
+}
+
 function Open-Project([string]$unity, [string]$projectDir) {
+    # The build's own Unity (batch mode) can take a moment to let go of the project after it finishes;
+    # opening it before then makes the editor wait or complain that the project is already open.
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline -and (Get-UnityForProject $projectDir | Where-Object { $_.CommandLine -match '-batchmode' })) {
+        Start-Sleep -Milliseconds 500
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+    }
+    $open = Get-UnityForProject $projectDir | Where-Object { $_.CommandLine -notmatch '-batchmode' } | Select-Object -First 1
+    if ($open) {
+        # Already open in an editor: bring that window to the front instead of starting a second one.
+        try { (New-Object -ComObject WScript.Shell).AppActivate([int]$open.ProcessId) | Out-Null } catch { }
+        return
+    }
+    $lock = Join-Path $projectDir 'Temp\UnityLockfile'
+    if (Test-Path $lock) { try { Remove-Item $lock -Force -ErrorAction Stop } catch { } }
     Start-Process $unity -ArgumentList @('-projectPath', "`"$projectDir`"") | Out-Null
 }
 
@@ -631,8 +653,11 @@ $timer.Add_Tick({
         if ($ok) { $progress.Value = 100; $stepLabel.Text = "Done in $mins min." } else { $stepLabel.Text = "Stopped after $mins min. See the log below." }
         $liveLabel.Text = ''
         if ($ok) {
+            $stepLabel.Text = "Done in $mins min. Opening the project in Unity..."
+            $logBox.AppendText("`r`nAll done. Opening the project in Unity (the Unity window takes a minute or two to appear).`r`n")
             Open-Project $unityBox.Text $script:lastProject
-            $logBox.AppendText("`r`nAll done. Unity is opening the project. Log in to the VRChat SDK (VRChat SDK > Show Control Panel), pick a scene and upload.`r`n")
+            $stepLabel.Text = "Done in $mins min. Unity is opening the project."
+            $logBox.AppendText("Log in to the VRChat SDK (VRChat SDK > Show Control Panel), pick a scene and upload.`r`n")
         } else {
             $logBox.AppendText("`r`nThe build stopped. The lines above say why.`r`n")
         }
