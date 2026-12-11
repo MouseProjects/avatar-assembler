@@ -28,7 +28,9 @@ WizardImageFile=..\build\wizard-large.bmp
 WizardSmallImageFile=..\build\wizard-small.bmp
 Compression=lzma2
 SolidCompression=yes
-CloseApplications=yes
+CloseApplications=force
+; Any program holding one of the app's files (the window runs in PowerShell) is closed for the update.
+CloseApplicationsFilter=*.*
 
 [Tasks]
 Name: "desktopicon"; Description: "Add a shortcut to the desktop"; GroupDescription: "Shortcuts:"

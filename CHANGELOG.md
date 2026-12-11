@@ -3,6 +3,12 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.2.1] - 2026-12-11
+
+### Fixed
+- Updating while Mouseembler was open could fail (the window kept its icon file open). The installer now closes
+  Mouseembler first, and the window no longer holds its files open.
+
 ## [1.2.0] - 2026-12-11
 
 ### Added

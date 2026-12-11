@@ -81,7 +81,9 @@ Add-Type -Namespace Mouseembler -Name Native -MemberDefinition @'
 [void][Mouseembler.Native]::SetCurrentProcessExplicitAppUserModelID($AppId)
 
 $IconPath = Join-Path $PSScriptRoot 'Mouseembler.ico'
-$AppIcon = if (Test-Path $IconPath) { New-Object System.Drawing.Icon($IconPath) } else { $null }
+# Loaded from memory, so the files are not kept open (an open file would block updates).
+$AppIcon = if (Test-Path $IconPath) { New-Object System.Drawing.Icon((New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes($IconPath)))) } else { $null }
+function New-AppImage { [System.Drawing.Image]::FromStream((New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'Assets\icon.png'))))) }
 $settings = Get-AppSettings
 $script:allForms = New-Object System.Collections.Generic.List[System.Windows.Forms.Form]
 
@@ -274,7 +276,7 @@ function Show-SetupWizard {
     $header.Tag = 'header'; $header.Dock = 'Top'; $header.Height = 72
     if ($AppIcon) {
         $pic = New-Object System.Windows.Forms.PictureBox
-        $pic.Image = [System.Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'Assets\icon.png')); $pic.SizeMode = 'Zoom'
+        $pic.Image = (New-AppImage); $pic.SizeMode = 'Zoom'
         $pic.Location = New-Object System.Drawing.Point(20, 12); $pic.Size = New-Object System.Drawing.Size(48, 48)
         $header.Controls.Add($pic)
     }
@@ -535,7 +537,7 @@ $header.Tag = 'header'; $header.Dock = 'Top'; $header.Height = 76
 $header.Width = $form.ClientSize.Width
 if ($AppIcon) {
     $pic = New-Object System.Windows.Forms.PictureBox
-    $pic.Image = [System.Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'Assets\icon.png')); $pic.SizeMode = 'Zoom'
+    $pic.Image = (New-AppImage); $pic.SizeMode = 'Zoom'
     $pic.Location = New-Object System.Drawing.Point(20, 14); $pic.Size = New-Object System.Drawing.Size(48, 48)
     $header.Controls.Add($pic)
 }
@@ -675,7 +677,7 @@ function Update-ShaderLock {
         Set-SelectedShader ([string]$proj.choice)
         $shaderBox.Enabled = $false
         $lockBtn.Text = [string][char]::ConvertFromUtf32(0x1F512); $lockBtn.BackColor = [System.Drawing.Color]::FromArgb(200, 50, 50)
-        $lockNote.Text = "Locked: this project was built with $($proj.label). Click the padlock to change it."
+        $lockNote.Text = "Locked to $($proj.label). Click the padlock to change."
         $tip.SetToolTip($lockBtn, 'Locked. Click to change the shader of this project.')
     } else {
         $shaderBox.Enabled = $true
