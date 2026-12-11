@@ -1,0 +1,40 @@
+# Changelog
+
+Every version of Miffin's Avatar Mouseembler. Each one is also listed under
+[Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
+
+## [1.0.0] - 2026-12-11
+
+The first installable version, renamed from "Avatar Assembler" to **Miffin's Avatar Mouseembler**.
+
+### Added
+- Windows installer (`MouseemblerSetup-1.0.0.exe`): installs for your user only (no admin), into
+  `%LOCALAPPDATA%\Programs\Mouseembler`. Adds a Start menu entry, so it shows up in Windows search,
+  and an optional desktop shortcut. Uninstall from Windows Settings > Apps.
+- First-start setup: pick platforms (VRChat PC, VRChat Quest/Android), find Unity 2022.3.22f1 or pick
+  Unity.exe yourself, or install Unity Hub and Unity (with Android support for Quest) automatically;
+  a reminder to sign in to Unity Hub for the free Personal licence; projects folder, shaders and update opt-in.
+- Settings window: theme (Same as Windows, Light, Dark), automatic update checks, Unity, projects
+  folder, shaders and platforms. Changes save straight away.
+- Update check against GitHub Releases on start (when turned on), with install / skip this version.
+- "Opening Unity" indicator after a build, with a moving bar until the Unity window is ready.
+- New flat, boxy look with the Mouseembler icon.
+
+### Changed
+- The VRChat SDK, Modular Avatar, NDMF, AAO Avatar Optimizer and Meshia are now downloaded from their
+  own package repositories (the same ones ALCOM and the VCC use). ALCOM and the VCC are no longer needed.
+- New projects no longer need the VCC's avatar template. VRChat's layers are set up automatically.
+- The Mouseembler Unity package is copied into each project instead of linked, so updating the app
+  never changes a project that is already made.
+- Unity, the projects folder and shaders moved from the main window to Settings. The avatar folder stays
+  on the main window.
+
+## Earlier development (0.x, 2026-12-11, before installable releases)
+- Fixed outfit body blendshapes (for example Karin's `kisekae_*` shapes) staying set for the base's own clothes.
+- Unity opens reliably after a build.
+- Pick the outfit for the Excellent and Good scenes, which now really reach those ranks (AAO merges the meshes).
+- "All outfits": one folder per outfit with a scene for every rank. Combined outfits: 2 or 3 on one avatar, with a target rank.
+- VRChat face and eye tracking from the SDK's built-in Face Tracking.
+- Follows Windows dark mode; progress bar and live step text; already imported packages are skipped.
+- One-click launcher: avatar folder to a finished Unity project, one scene per VRChat performance rank.
+- Automatic outfit menu and optimisation; Poiyomi fallback for missing shaders; library scanner.

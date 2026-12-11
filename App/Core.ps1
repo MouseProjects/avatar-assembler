@@ -1,0 +1,494 @@
+﻿<#
+Miffin's Avatar Mouseembler: everything except the window.
+Dot-sourced by Mouseembler.ps1. Works on any Windows PC with Unity: the VRChat SDK, Modular Avatar,
+AAO Avatar Optimizer and Meshia are downloaded from their own package repositories (the same ones
+ALCOM / the VCC use); neither ALCOM nor the VCC is needed.
+#>
+
+$AppName = "Miffin's Avatar Mouseembler"
+$AppId = 'Miffin.Mouseembler'
+$GitHubRepo = 'MouseProjects/avatar-assembler'
+$AppRoot = Split-Path -Parent $PSScriptRoot
+$AppVersion = try { (Get-Content (Join-Path $AppRoot 'VERSION') -ErrorAction Stop | Select-Object -First 1).Trim() } catch { '0.0.0-dev' }
+$PackageDir = Join-Path $AppRoot 'Packages\com.miffin.avatar-assembler'
+$DataDir = Join-Path $env:LOCALAPPDATA 'Mouseembler'
+$SettingsFile = Join-Path $env:APPDATA 'Mouseembler\settings.json'
+$OldSettingsFile = Join-Path $env:APPDATA 'AvatarAssembler\launcher.json'
+$VccDir = Join-Path $env:LOCALAPPDATA 'VRChatCreatorCompanion'
+
+# The Unity version VRChat uses, and its changeset (needed to install it through Unity Hub).
+$UnityVersion = '2022.3.22f1'
+$UnityChangeset = '887be4894c44'
+$HubExe = Join-Path $env:ProgramFiles 'Unity Hub\Unity Hub.exe'
+$HubInstallerUrl = 'https://public-cdn.cloud.unity3d.com/hub/prod/UnityHubSetup.exe'
+
+$RootPackages = @('com.vrchat.avatars', 'nadena.dev.modular-avatar', 'com.anatawa12.avatar-optimizer', 'com.ramtype0.meshia.mesh-simplification')
+$VpmRepos = [ordered]@{
+    'vrchat-official' = 'https://packages.vrchat.com/official?download'
+    'nadena'          = 'https://vpm.nadena.dev/vpm.json'
+    'anatawa12'       = 'https://vpm.anatawa12.com/vpm.json'
+    'ramtype0'        = 'https://ramtype0.github.io/VpmRepository/index.json'
+}
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# Progress goes straight to stdout so functions can still return values.
+function Write-Line([string]$text) { [Console]::Out.WriteLine($text); [Console]::Out.Flush() }
+function Write-Step([string]$text) { Write-Line ("[{0:HH:mm:ss}] {1}" -f (Get-Date), $text) }
+
+# ---------------------------------------------------------------- settings
+
+function Get-AppSettings {
+    $s = [ordered]@{
+        assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false
+        theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
+    }
+    $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
+    if ($file) {
+        try {
+            $j = Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json
+            foreach ($k in @($s.Keys)) { if ($null -ne $j.$k) { $s[$k] = $j.$k } }
+        } catch { }
+    }
+    # The installer's "check for updates" tick, until the person changes it in the app.
+    if (-not (Test-Path $SettingsFile)) {
+        try { $s.autoUpdate = [bool](Get-ItemPropertyValue 'HKCU:\Software\Mouseembler' -Name AutoUpdate -ErrorAction Stop) } catch { }
+    }
+    if (-not $s.projectsFolder) {
+        try {
+            $vcc = Get-Content (Join-Path $VccDir 'settings.json') -Raw | ConvertFrom-Json
+            if ($vcc.defaultProjectPath) { $s.projectsFolder = Split-Path -Parent $vcc.defaultProjectPath }
+        } catch { }
+    }
+    if (-not $s.projectsFolder) { $s.projectsFolder = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Mouseembler Projects' }
+    return $s
+}
+
+function Save-AppSettings($s) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $SettingsFile) | Out-Null
+    ($s | ConvertTo-Json -Depth 4) | Set-Content $SettingsFile -Encoding utf8
+}
+
+# ---------------------------------------------------------------- Unity
+
+function Get-UnityCandidates {
+    $c = New-Object System.Collections.Generic.List[string]
+    $roots = @((Join-Path $env:ProgramFiles 'Unity\Hub\Editor'))
+    $secondary = Join-Path $env:APPDATA 'UnityHub\secondaryInstallPath.json'
+    if (Test-Path $secondary) { try { $p = (Get-Content $secondary -Raw | ConvertFrom-Json); if ($p) { $roots += $p } } catch { } }
+    foreach ($r in $roots) { if ($r) { $c.Add((Join-Path $r "$UnityVersion\Editor\Unity.exe")) } }
+    try {
+        $vcc = Get-Content (Join-Path $VccDir 'settings.json') -Raw | ConvertFrom-Json
+        foreach ($p in $vcc.preferredUnityEditors.PSObject.Properties) { $c.Add($p.Value) }
+        foreach ($e in $vcc.unityEditors) { $c.Add($e) }
+    } catch { }
+    # Editors Unity Hub knows about, wherever they were installed.
+    $editorsJson = Join-Path $env:APPDATA 'UnityHub\editors-v2.json'
+    if (Test-Path $editorsJson) {
+        try { foreach ($e in (Get-Content $editorsJson -Raw | ConvertFrom-Json).data) { if ($e.location) { $c.Add(@($e.location)[0]) } } } catch { }
+    }
+    foreach ($r in $roots) { if ($r -and (Test-Path $r)) { Get-ChildItem $r -Directory -ErrorAction SilentlyContinue | ForEach-Object { $c.Add((Join-Path $_.FullName 'Editor\Unity.exe')) } } }
+    $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+}
+
+function Get-UnityExeVersion([string]$exe) {
+    try { ((Get-Item $exe).VersionInfo.ProductVersion -split '_')[0] } catch { '' }
+}
+
+function Find-Unity([string]$preferred) {
+    if ($preferred -and (Test-Path $preferred)) { return $preferred }
+    $all = @(Get-UnityCandidates)
+    $exact = $all | Where-Object { (Get-UnityExeVersion $_) -eq $UnityVersion } | Select-Object -First 1
+    if ($exact) { return $exact }
+    throw "Unity $UnityVersion (the version VRChat uses) was not found. Install it from Settings > Unity, or pick Unity.exe there."
+}
+
+function Test-UnityLicense {
+    # Personal licences from Unity Hub (new licensing client) or a classic .ulf licence file.
+    $paths = @(
+        (Join-Path $env:LOCALAPPDATA 'Unity\licenses'),
+        (Join-Path $env:ProgramData 'Unity\Unity_lic.ulf'),
+        (Join-Path $env:ProgramData 'Unity\licenses')
+    )
+    foreach ($p in $paths) {
+        if (Test-Path $p -PathType Leaf) { return $true }
+        if ((Test-Path $p) -and (Get-ChildItem $p -File -ErrorAction SilentlyContinue | Select-Object -First 1)) { return $true }
+    }
+    return $false
+}
+
+function Install-UnityEditor([string[]]$platforms) {
+    if (-not (Test-Path $HubExe)) {
+        Write-Step "Downloading Unity Hub"
+        New-Item -ItemType Directory -Force $DataDir | Out-Null
+        $setup = Join-Path $DataDir 'UnityHubSetup.exe'
+        Invoke-WebRequest $HubInstallerUrl -OutFile $setup -UseBasicParsing
+        Write-Step "Installing Unity Hub (Windows may ask for permission)"
+        $p = Start-Process $setup -ArgumentList '/S' -Verb RunAs -PassThru -Wait
+        if (-not (Test-Path $HubExe)) { throw "Unity Hub did not install (code $($p.ExitCode))." }
+    }
+    $hubArgs = @('--', '--headless', 'install', '--version', $UnityVersion, '--changeset', $UnityChangeset)
+    if ($platforms -contains 'vrchat-quest') { $hubArgs += @('--module', 'android', '--childModules') }
+    Write-Step "Installing Unity $UnityVersion with Unity Hub$(if ($platforms -contains 'vrchat-quest') { ' (with Android support for Quest)' }). This downloads several GB and can take a while."
+    $log = Join-Path $DataDir 'unity-install.log'
+    $p = Start-Process $HubExe -ArgumentList $hubArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput $log
+    $null = $p.Handle
+    $seen = 0
+    while (-not $p.HasExited) {
+        Start-Sleep -Seconds 3
+        if (Test-Path $log) {
+            $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
+            for ($i = $seen; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim()) { Write-Line ("@@STATUS " + $lines[$i].Trim()) } }
+            $seen = $lines.Count
+        }
+    }
+    $exe = try { Find-Unity '' } catch { $null }
+    if (-not $exe) { throw "Unity Hub finished (code $($p.ExitCode)) but Unity $UnityVersion is not there. See $log" }
+    Write-Step "Unity $UnityVersion installed: $exe"
+    Write-Line "@@UNITY $exe"
+}
+
+# ---------------------------------------------------------------- VPM packages (what ALCOM does)
+
+function ConvertTo-SemVer([string]$v) {
+    $v = $v.Trim().TrimStart('v')
+    $pre = ''
+    $i = $v.IndexOf('-'); if ($i -ge 0) { $pre = $v.Substring($i + 1); $v = $v.Substring(0, $i) }
+    $i = $v.IndexOf('+'); if ($i -ge 0) { $v = $v.Substring(0, $i) }
+    $parts = $v.Split('.')
+    $n = @(0, 0, 0)
+    for ($k = 0; $k -lt 3 -and $k -lt $parts.Length; $k++) {
+        if ($parts[$k] -match '^\d+$') { $n[$k] = [int]$parts[$k] } else { $n[$k] = -1 }  # x / *
+    }
+    [pscustomobject]@{ Major = $n[0]; Minor = $n[1]; Patch = $n[2]; Pre = $pre; Count = $parts.Length }
+}
+
+function Compare-SemVer($a, $b) {
+    foreach ($f in 'Major', 'Minor', 'Patch') { if ($a.$f -ne $b.$f) { return [Math]::Sign($a.$f - $b.$f) } }
+    if ($a.Pre -eq $b.Pre) { return 0 }
+    if (-not $a.Pre) { return 1 }
+    if (-not $b.Pre) { return -1 }
+    return [Math]::Sign([string]::CompareOrdinal($a.Pre, $b.Pre))
+}
+
+function Test-Range([string]$version, [string]$range) {
+    if (-not $range -or $range.Trim() -in @('*', 'x', '')) { return $true }
+    foreach ($alt in ($range -split '\|\|')) {
+        $ok = $true
+        foreach ($tok in ($alt.Trim() -split '\s+')) {
+            if (-not $tok) { continue }
+            if ($tok -match '^(>=|<=|>|<|=|\^|~)?(.+)$') { $op = $Matches[1]; $rv = $Matches[2] } else { continue }
+            $v = ConvertTo-SemVer $version
+            $r = ConvertTo-SemVer $rv
+            $wild = ($r.Minor -lt 0) -or ($r.Patch -lt 0) -or ($r.Count -lt 3)
+            if (-not $op -and $wild) { $op = '~' }
+            if ($r.Minor -lt 0) { $r.Minor = 0; if ($op -eq '~') { $op = '^' } }
+            if ($r.Patch -lt 0) { $r.Patch = 0 }
+            $cmp = Compare-SemVer $v $r
+            switch ($op) {
+                '>=' { $res = $cmp -ge 0 }
+                '>' { $res = $cmp -gt 0 }
+                '<=' { $res = $cmp -le 0 }
+                '<' { $res = $cmp -lt 0 }
+                '~' { $res = ($cmp -ge 0) -and $v.Major -eq $r.Major -and $v.Minor -eq $r.Minor }
+                '^' {
+                    if ($r.Major -gt 0) { $res = ($cmp -ge 0) -and $v.Major -eq $r.Major }
+                    else { $res = ($cmp -ge 0) -and $v.Major -eq 0 -and $v.Minor -eq $r.Minor }
+                }
+                default { $res = $cmp -eq 0 }
+            }
+            if (-not $res) { $ok = $false; break }
+        }
+        if ($ok) { return $true }
+    }
+    return $false
+}
+
+function Get-VpmIndex {
+    # The package listings from each package's own repository, cached so a build still works offline.
+    $index = @{}
+    $cache = Join-Path $DataDir 'vpm'
+    New-Item -ItemType Directory -Force $cache | Out-Null
+    foreach ($name in $VpmRepos.Keys) {
+        $file = Join-Path $cache "$name.json"
+        try {
+            Invoke-WebRequest $VpmRepos[$name] -OutFile "$file.part" -UseBasicParsing -UserAgent "Mouseembler/$AppVersion" -TimeoutSec 60
+            Move-Item "$file.part" $file -Force
+        } catch {
+            if (Test-Path $file) { Write-Step "  $name repository unreachable; using the copy from $((Get-Item $file).LastWriteTime.ToString('d MMM'))" }
+            else { throw "Could not download the $name package list ($($VpmRepos[$name])): $($_.Exception.Message)" }
+        }
+        try { $repo = Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json } catch { continue }
+        $pkgs = if ($repo.packages) { $repo.packages } elseif ($repo.repo.packages) { $repo.repo.packages } else { $null }
+        if (-not $pkgs) { continue }
+        foreach ($p in $pkgs.PSObject.Properties) {
+            if (-not $index.ContainsKey($p.Name)) { $index[$p.Name] = @{} }
+            foreach ($v in $p.Value.versions.PSObject.Properties) { $index[$p.Name][$v.Name] = $v.Value }
+        }
+    }
+    return $index
+}
+
+function Resolve-VpmPackages($index, [string[]]$roots, [string]$unityVersion) {
+    $unity = ConvertTo-SemVer (($unityVersion -split 'f')[0])
+    $constraints = @{}
+    for ($round = 0; $round -lt 10; $round++) {
+        $chosen = [ordered]@{}
+        $queue = New-Object System.Collections.Queue
+        foreach ($r in $roots) { $queue.Enqueue($r) }
+        while ($queue.Count -gt 0) {
+            $id = $queue.Dequeue()
+            if ($chosen.Contains($id)) { continue }
+            if (-not $index.ContainsKey($id)) { throw "Package $id is not in any of the package repositories." }
+            $pick = $index[$id].Keys |
+                Where-Object { -not (ConvertTo-SemVer $_).Pre } |
+                Where-Object {
+                    $u = $index[$id][$_].unity
+                    -not $u -or (Compare-SemVer (ConvertTo-SemVer $u) $unity) -le 0
+                } |
+                Where-Object { $v = $_; -not $constraints[$id] -or -not ($constraints[$id] | Where-Object { -not (Test-Range $v $_) }) } |
+                Sort-Object -Property @{ Expression = { $s = ConvertTo-SemVer $_; '{0:D6}{1:D6}{2:D6}' -f $s.Major, $s.Minor, $s.Patch } } -Descending |
+                Select-Object -First 1
+            if (-not $pick) { throw "No version of $id fits: $($constraints[$id] -join ', ')" }
+            $chosen[$id] = $pick
+            $deps = $index[$id][$pick].vpmDependencies
+            if ($deps) {
+                foreach ($d in $deps.PSObject.Properties) {
+                    if (-not $constraints.ContainsKey($d.Name)) { $constraints[$d.Name] = @() }
+                    if ($constraints[$d.Name] -notcontains $d.Value) { $constraints[$d.Name] += $d.Value }
+                    $queue.Enqueue($d.Name)
+                }
+            }
+        }
+        $bad = $chosen.Keys | Where-Object { $id = $_; $constraints[$id] | Where-Object { -not (Test-Range $chosen[$id] $_) } }
+        if (-not $bad) { return $chosen }
+    }
+    throw "Could not find package versions that fit together."
+}
+
+function Install-VpmPackage($index, [string]$id, [string]$version, [string]$projectDir) {
+    $meta = $index[$id][$version]
+    $cacheDir = Join-Path $DataDir "vpm\packages"
+    New-Item -ItemType Directory -Force $cacheDir | Out-Null
+    $zip = Join-Path $cacheDir "$id-$version.zip"
+    $alcomZip = Join-Path $VccDir "Repos\$id\vrc-get-$id-$version.zip"
+    if (Test-Path $zip) {
+        Write-Step "  $id $version (already downloaded)"
+    } elseif (Test-Path $alcomZip) {
+        Copy-Item $alcomZip $zip
+        Write-Step "  $id $version (copied from ALCOM's download cache)"
+    } else {
+        Write-Step "  downloading $id $version"
+        $tmp = "$zip.part"
+        Invoke-WebRequest -Uri $meta.url -OutFile $tmp -UseBasicParsing -UserAgent "Mouseembler/$AppVersion"
+        if ($meta.zipSHA256) {
+            $hash = (Get-FileHash $tmp -Algorithm SHA256).Hash
+            if ($hash -ne $meta.zipSHA256.ToUpperInvariant()) { Remove-Item $tmp; throw "Checksum mismatch for $id $version" }
+        }
+        Move-Item $tmp $zip -Force
+    }
+    $dest = Join-Path $projectDir "Packages\$id"
+    if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
+}
+
+# A new, empty Unity project: Unity fills in the rest of ProjectSettings the first time it opens it.
+function New-UnityProject([string]$projectDir) {
+    foreach ($d in 'Assets', 'Packages', 'ProjectSettings') { New-Item -ItemType Directory -Force (Join-Path $projectDir $d) | Out-Null }
+    $template = Join-Path $VccDir 'VRCTemplates\Avatar'
+    if (Test-Path (Join-Path $template 'ProjectSettings')) {
+        # The VRChat avatar template, when the VCC happens to be installed (it already has VRChat's layers).
+        foreach ($d in 'Packages', 'ProjectSettings') { Copy-Item (Join-Path $template "$d\*") (Join-Path $projectDir $d) -Recurse -Force }
+        return
+    }
+    "m_EditorVersion: $UnityVersion`nm_EditorVersionWithRevision: $UnityVersion ($UnityChangeset)" |
+        Set-Content (Join-Path $projectDir 'ProjectSettings\ProjectVersion.txt') -Encoding ascii
+    $deps = [ordered]@{
+        'com.unity.ide.visualstudio' = '2.0.22'; 'com.unity.test-framework' = '1.1.33'; 'com.unity.textmeshpro' = '3.0.6'
+        'com.unity.timeline' = '1.7.6'; 'com.unity.ugui' = '1.0.0'
+    }
+    foreach ($m in 'ai', 'androidjni', 'animation', 'assetbundle', 'audio', 'cloth', 'director', 'imageconversion', 'imgui', 'jsonserialize',
+        'particlesystem', 'physics', 'physics2d', 'screencapture', 'terrain', 'terrainphysics', 'tilemap', 'ui', 'uielements', 'umbra',
+        'unityanalytics', 'unitywebrequest', 'unitywebrequestassetbundle', 'unitywebrequestaudio', 'unitywebrequesttexture',
+        'unitywebrequestwww', 'vehicles', 'video', 'vr', 'wind', 'xr') { $deps["com.unity.modules.$m"] = '1.0.0' }
+    ([ordered]@{ dependencies = $deps } | ConvertTo-Json -Depth 4) | Set-Content (Join-Path $projectDir 'Packages\manifest.json') -Encoding utf8
+}
+
+# ---------------------------------------------------------------- the build
+
+function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method, [string]$logName, [bool]$quit = $true, [int]$timeoutMinutes = 120) {
+    $log = Join-Path $projectDir "Logs\$logName"
+    New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+    $unityArgs = @('-batchmode', '-projectPath', "`"$projectDir`"", '-executeMethod', $method, '-logFile', "`"$log`"")
+    if ($quit) { $unityArgs = @('-quit') + $unityArgs }
+    $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
+    $null = $p.Handle
+    $deadline = (Get-Date).AddMinutes($timeoutMinutes)
+    $lastStatus = ''
+    $readNew = {
+        # Reads only what Unity added to its log since last time; the log grows to tens of MB.
+        if (-not $script:aaReader -and (Test-Path $log)) {
+            $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
+            $script:aaReader = New-Object IO.StreamReader($fs)
+        }
+        $r = $script:aaReader
+        if (-not $r) { return }
+        while ($null -ne ($line = $r.ReadLine())) {
+            if ($line -match '^\[Avatar Assembler\] (.*)$') { Write-Step ("  " + $Matches[1]) }
+            elseif ($line -match '^Start importing (.+?) using Guid') { $script:aaImported++; $script:aaLast = $Matches[1] }
+            elseif ($line -match 'Compiling|Reloading assemblies|script compilation') { $script:aaLast = 'compiling scripts' }
+            elseif ($line -match 'No valid Unity Editor license|License is not active|Failed to activate|licen[cs]e.*(invalid|missing)') {
+                Write-Step "  Unity has no active licence. Open Unity Hub, sign in, and add a free Personal licence (Hub > Preferences > Licenses)."
+            }
+        }
+    }
+    $script:aaReader = $null; $script:aaImported = 0; $script:aaLast = ''
+    $started = Get-Date
+    while (-not $p.HasExited) {
+        Start-Sleep -Seconds 2
+        if ((Get-Date) -gt $deadline) { Stop-Process -Id $p.Id -Force; throw "Unity took longer than $timeoutMinutes minutes and was stopped. See $log" }
+        & $readNew
+        $last = $script:aaLast
+        if ($last.Length -gt 70) { $last = '...' + $last.Substring($last.Length - 67) }
+        $status = "@@STATUS Unity working {0:mm\:ss} | {1:N0} files imported | {2}" -f ((Get-Date) - $started), $script:aaImported, $last
+        if ($status -ne $lastStatus) { Write-Line $status; $lastStatus = $status }
+    }
+    $p.WaitForExit()
+    Start-Sleep -Milliseconds 500
+    & $readNew
+    if ($script:aaReader) { $script:aaReader.Dispose(); $script:aaReader = $null }
+    if (Test-Path $log) {
+        $errors = Select-String -Path $log -Pattern 'error CS\d+' | Select-Object -First 5
+        foreach ($e in $errors) { Write-Step ("  compile error: " + $e.Line) }
+    }
+    if ($p.ExitCode -ne 0) {
+        # Unity 2022.3 sometimes crashes while shutting down after a batch run that finished its work.
+        $finished = (Test-Path $log) -and (Select-String -Path $log -SimpleMatch -Quiet -Pattern @('[Avatar Assembler] Import stage done.', '[Avatar Assembler] Report written to'))
+        $failed = (Test-Path $log) -and (Select-String -Path $log -SimpleMatch -Quiet -Pattern '[Avatar Assembler] FAILED')
+        if ($finished -and -not $failed) { Write-Step "  (Unity crashed while closing after finishing its work; continuing.)" }
+        else { throw "Unity stopped with code $($p.ExitCode). See $log" }
+    }
+}
+
+function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
+    [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good') {
+    if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
+    if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
+    $projectDir = Join-Path $projectsFolder $projectName
+    $unity = Find-Unity $unityPath
+    Write-Step "Unity $(Get-UnityExeVersion $unity) at $unity"
+    if (-not (Test-UnityLicense)) { Write-Step "  No Unity licence found on this PC. If the build stops, sign in to Unity Hub and add a free Personal licence." }
+
+    if (Test-Path (Join-Path $projectDir 'ProjectSettings')) {
+        Write-Step "Project $projectDir already exists; updating it."
+    } else {
+        Write-Step "Creating project $projectDir"
+        New-UnityProject $projectDir
+    }
+
+    Write-Step "Resolving VRChat SDK, Modular Avatar, AAO and Meshia"
+    $index = Get-VpmIndex
+    $chosen = Resolve-VpmPackages $index $RootPackages $UnityVersion
+    foreach ($id in $chosen.Keys) { Install-VpmPackage $index $id $chosen[$id] $projectDir }
+
+    $vpm = [ordered]@{ dependencies = [ordered]@{}; locked = [ordered]@{} }
+    foreach ($id in $RootPackages) { $vpm.dependencies[$id] = [ordered]@{ version = $chosen[$id] } }
+    foreach ($id in $chosen.Keys) {
+        $deps = [ordered]@{}
+        $d = $index[$id][$chosen[$id]].vpmDependencies
+        if ($d) { foreach ($p in $d.PSObject.Properties) { $deps[$p.Name] = $p.Value } }
+        $vpm.locked[$id] = [ordered]@{ version = $chosen[$id]; dependencies = $deps }
+    }
+    ($vpm | ConvertTo-Json -Depth 6) | Set-Content (Join-Path $projectDir 'Packages\vpm-manifest.json') -Encoding utf8
+
+    # The Mouseembler Unity package is copied into the project, so the project keeps working on its own
+    # (and an app update never changes a project that is open in Unity).
+    $embedded = Join-Path $projectDir 'Packages\com.miffin.avatar-assembler'
+    if (Test-Path $embedded) { Remove-Item $embedded -Recurse -Force }
+    Copy-Item $PackageDir $embedded -Recurse
+    $manifestPath = Join-Path $projectDir 'Packages\manifest.json'
+    $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+    $manifest.dependencies.PSObject.Properties.Remove('com.miffin.avatar-assembler')
+    ($manifest | ConvertTo-Json -Depth 6) | Set-Content $manifestPath -Encoding utf8
+    Write-Step "Added the Mouseembler Unity package ($AppVersion)"
+
+    $aaDir = Join-Path $projectDir 'AvatarAssembler'
+    New-Item -ItemType Directory -Force $aaDir | Out-Null
+    Remove-Item (Join-Path $aaDir 'report.txt') -ErrorAction SilentlyContinue
+    $config = [ordered]@{
+        assetsFolder = $assets
+        shaderPaths  = @($shaders | Where-Object { $_ -and $_.Trim() })
+        ranks        = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
+        openRank     = 'Good'
+        rankOutfit   = $rankOutfit
+        faceTracking = $faceTracking
+        allOutfits   = $allOutfits
+        comboOutfits = @($comboOutfits | Where-Object { $_ })
+        comboRank    = $comboRank
+    }
+    if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits ($comboRank target): $($comboOutfits -join ' + ')" }
+    if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }
+    elseif ($rankOutfit) { Write-Step "Excellent and Good scenes will wear: $rankOutfit" }
+    if ($faceTracking) { Write-Step "Face and eye tracking: on (VRChat SDK built-in Face Tracking)" }
+    ($config | ConvertTo-Json) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
+
+    Write-Step "Step 1 of 2: importing shaders and avatar packages (Unity runs in the background; this takes a while)"
+    Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.ImportStage' 'avatar-assembler-import.log' $false 60
+    Write-Step "Step 2 of 2: building one scene per performance rank and measuring each"
+    Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.GenerateStage' 'avatar-assembler-generate.log'
+
+    $report = Join-Path $aaDir 'report.txt'
+    if (Test-Path $report) {
+        Write-Line ''
+        Get-Content $report -Encoding utf8 | ForEach-Object { Write-Line $_ }
+    }
+    Write-Step "Done. Project: $projectDir"
+    return @{ ProjectDir = $projectDir; Unity = $unity }
+}
+
+# Outfit packages in the avatar folder, for the Excellent / Good picker. A zip and the package extracted
+# from it are listed once (the extracted one, which is what gets imported).
+function Get-OutfitCandidates([string]$assets) {
+    if (-not $assets -or -not (Test-Path $assets)) { return @() }
+    $root = (Resolve-Path $assets).Path.TrimEnd('\')
+    $files = Get-ChildItem $root -Recurse -File -Include *.unitypackage, *.zip -ErrorAction SilentlyContinue |
+        Where-Object {
+            $rel = $_.FullName.Substring($root.Length).ToLowerInvariant()
+            ($rel -match 'outfit|oufit|clothes|clothing|costume|衣装') -and ($rel -notmatch 'psd|material|texture|matpack|poi\.|poiyomi|liltoon')
+        }
+    $byStem = @{}
+    foreach ($f in $files) {
+        $stem = ($f.BaseName.ToLowerInvariant() -replace '^\d+\.\s*', '')
+        if (-not $byStem.ContainsKey($stem) -or $f.Extension -eq '.unitypackage') { $byStem[$stem] = $f }
+    }
+    $loose = @($byStem.Values | Where-Object { $_.Extension -eq '.unitypackage' } | ForEach-Object { $_.BaseName.ToLowerInvariant() -replace '[^a-z0-9]', '' })
+    $keep = foreach ($f in $byStem.Values) {
+        if ($f.Extension -eq '.unitypackage') { $f; continue }
+        $stem = $f.BaseName.ToLowerInvariant() -replace '[^a-z0-9]', ''
+        $covered = $false
+        foreach ($l in $loose) { if ($stem.Contains($l) -or $l.Contains($stem)) { $covered = $true; break } }
+        if (-not $covered) { $f }
+    }
+    $keep | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1) }
+}
+
+function Get-UnityForProject([string]$projectDir) {
+    $want = [IO.Path]::GetFullPath($projectDir).TrimEnd('\')
+    Get-CimInstance Win32_Process -Filter "Name='Unity.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.CommandLine -and $_.CommandLine.IndexOf($want, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    }
+}
+
+# ---------------------------------------------------------------- updates
+
+function Get-LatestRelease {
+    $headers = @{ 'User-Agent' = "Mouseembler/$AppVersion"; 'Accept' = 'application/vnd.github+json' }
+    $r = Invoke-RestMethod "https://api.github.com/repos/$GitHubRepo/releases/latest" -Headers $headers -TimeoutSec 20
+    $asset = $r.assets | Where-Object { $_.name -like '*Setup*.exe' } | Select-Object -First 1
+    [pscustomobject]@{ Version = $r.tag_name.TrimStart('v'); Notes = $r.body; Url = $asset.browser_download_url; Page = $r.html_url }
+}
+
+function Test-NewerVersion([string]$latest, [string]$current) {
+    (Compare-SemVer (ConvertTo-SemVer $latest) (ConvertTo-SemVer $current)) -gt 0
+}

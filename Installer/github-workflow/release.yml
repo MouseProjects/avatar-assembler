@@ -1,0 +1,41 @@
+﻿name: Release
+
+# Every version tag (v1.0.0, v1.1.0, ...) builds the Setup .exe and publishes it as a GitHub Release,
+# so every version stays listed under Releases.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          if ($version -notmatch '^\d') { $version = (Get-Content VERSION).Trim() }
+          powershell -NoProfile -ExecutionPolicy Bypass -File Installer/Prepare.ps1
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" Installer/Mouseembler.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^## \[?$env:VERSION\]?" | Select-Object -First 1).LineNumber
+          $notes = if ($start) { $rest = $lines[$start..($lines.Count - 1)]; $end = ($rest | Select-String '^## ' | Select-Object -First 1).LineNumber; if ($end) { $rest[0..($end - 2)] } else { $rest } } else { "Version $env:VERSION" }
+          ($notes -join "`n") | Set-Content notes.md
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release create "${{ github.ref_name }}" "build/MouseemblerSetup-$env:VERSION.exe" --title "Miffin's Avatar Mouseembler $env:VERSION" --notes-file notes.md

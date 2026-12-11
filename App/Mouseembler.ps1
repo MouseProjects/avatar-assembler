@@ -1,0 +1,754 @@
+﻿<#
+Miffin's Avatar Mouseembler.
+
+Pick a folder of avatar packages (a base and the outfits made for it). Mouseembler then, with no further input:
+  1. makes a new Unity project,
+  2. downloads the VRChat Avatars SDK, Modular Avatar, AAO Avatar Optimizer and Meshia from their own repositories,
+  3. imports the shaders, the newest base and every outfit and accessory for it,
+  4. makes one scene per VRChat performance rank, measures each with the SDK and writes a report,
+  5. opens the project in Unity. Log in to the VRChat SDK there and upload.
+
+Run with no arguments for the window, or headless:
+  powershell -ExecutionPolicy Bypass -File Mouseembler.ps1 -Run -Assets "D:\Avatars\Karin" [-Shaders "D:\Poi.unitypackage"] [-ProjectName Karin]
+#>
+[CmdletBinding()]
+param(
+    [switch]$Run,
+    [string]$Assets,
+    [string[]]$Shaders = @(),
+    [string]$ProjectsFolder,
+    [string]$ProjectName,
+    [string]$UnityPath,
+    [string]$RankOutfit,
+    [switch]$FaceTracking,
+    [switch]$AllOutfits,
+    [string]$ComboOutfits,
+    [string]$ComboRank = 'Good',
+    [switch]$OpenWhenDone,
+    [switch]$ResolveOnly,
+    # Installs Unity Hub (if missing) and the Unity version VRChat uses. -Platforms vrchat-pc,vrchat-quest
+    [switch]$InstallUnity,
+    [string]$Platforms = 'vrchat-pc'
+)
+
+$ErrorActionPreference = 'Stop'
+$ScriptPath = $MyInvocation.MyCommand.Path
+. (Join-Path $PSScriptRoot 'Core.ps1')
+
+# ---------------------------------------------------------------- headless
+
+if ($ResolveOnly) {
+    $chosen = Resolve-VpmPackages (Get-VpmIndex) $RootPackages $UnityVersion
+    foreach ($k in $chosen.Keys) { Write-Line "$k $($chosen[$k])" }
+    exit 0
+}
+
+if ($InstallUnity) {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    try { Install-UnityEditor @($Platforms -split ',') ; exit 0 }
+    catch { Write-Line ("FAILED: " + $_.Exception.Message); exit 1 }
+}
+
+if ($Run) {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $Shaders = @($Shaders | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
+    $s = Get-AppSettings
+    if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
+    try {
+        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank
+        if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
+        exit 0
+    } catch {
+        Write-Line ("FAILED: " + $_.Exception.Message)
+        exit 1
+    }
+}
+
+# ---------------------------------------------------------------- window basics
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+Add-Type -Namespace Mouseembler -Name Native -MemberDefinition @'
+[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
+'@
+# Groups the window with the Start menu shortcut, so the taskbar shows the Mouseembler icon.
+[void][Mouseembler.Native]::SetCurrentProcessExplicitAppUserModelID($AppId)
+
+$IconPath = Join-Path $PSScriptRoot 'Mouseembler.ico'
+$AppIcon = if (Test-Path $IconPath) { New-Object System.Drawing.Icon($IconPath) } else { $null }
+$settings = Get-AppSettings
+$script:allForms = New-Object System.Collections.Generic.List[System.Windows.Forms.Form]
+
+function Save-Settings { Save-AppSettings $settings }
+
+# ---------------------------------------------------------------- theme
+
+function Get-Palette {
+    $dark = switch ($settings.theme) {
+        'dark' { $true }
+        'light' { $false }
+        default { try { (Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop) -eq 0 } catch { $false } }
+    }
+    $accent = [System.Drawing.Color]::FromArgb(124, 92, 196)   # mouse purple, used when Windows has no accent colour
+    try {
+        $a = [int64](Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -ErrorAction Stop) -band 0xFFFFFFFF
+        $accent = [System.Drawing.Color]::FromArgb([int]($a -band 0xFF), [int](($a -shr 8) -band 0xFF), [int](($a -shr 16) -band 0xFF))
+    } catch { }
+    if ($dark) {
+        return @{ Dark = $true; Back = [System.Drawing.Color]::FromArgb(24, 24, 27); Card = [System.Drawing.Color]::FromArgb(36, 36, 40)
+                  Field = [System.Drawing.Color]::FromArgb(48, 48, 54); Border = [System.Drawing.Color]::FromArgb(64, 64, 72)
+                  Text = [System.Drawing.Color]::FromArgb(240, 240, 244); Muted = [System.Drawing.Color]::FromArgb(160, 160, 170); Accent = $accent }
+    }
+    return @{ Dark = $false; Back = [System.Drawing.Color]::FromArgb(243, 243, 246); Card = [System.Drawing.Color]::White
+              Field = [System.Drawing.Color]::FromArgb(250, 250, 252); Border = [System.Drawing.Color]::FromArgb(218, 218, 224)
+              Text = [System.Drawing.Color]::FromArgb(28, 28, 32); Muted = [System.Drawing.Color]::FromArgb(100, 100, 110); Accent = $accent }
+}
+
+function Set-ControlTheme($c, $t) {
+    $tag = [string]$c.Tag
+    switch -Regex ($c.GetType().Name) {
+        '^Form$' { $c.BackColor = $t.Back; $c.ForeColor = $t.Text }
+        '^Panel$' {
+            if ($tag -eq 'card') { $c.BackColor = $t.Card }
+            elseif ($tag -eq 'header') { $c.BackColor = $t.Card }
+            else { $c.BackColor = $c.Parent.BackColor }
+        }
+        '^Label$' {
+            $c.BackColor = [System.Drawing.Color]::Transparent
+            $c.ForeColor = if ($tag -eq 'muted') { $t.Muted } elseif ($tag -eq 'accent') { $t.Accent } else { $t.Text }
+        }
+        '^(CheckBox|RadioButton)$' { $c.ForeColor = $t.Text; $c.BackColor = [System.Drawing.Color]::Transparent }
+        '^(TextBox|ComboBox|CheckedListBox|ListBox)$' {
+            $c.BackColor = $t.Field; $c.ForeColor = $t.Text
+            if ($c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.ListBox]) { $c.BorderStyle = 'FixedSingle' }
+            if ($c -is [System.Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat' }
+        }
+        '^Button$' {
+            $c.FlatStyle = 'Flat'; $c.FlatAppearance.BorderSize = 1
+            if ($tag -eq 'primary') {
+                $c.BackColor = $t.Accent; $c.ForeColor = [System.Drawing.Color]::White; $c.FlatAppearance.BorderColor = $t.Accent
+            } else {
+                $c.BackColor = $t.Field; $c.ForeColor = $t.Text; $c.FlatAppearance.BorderColor = $t.Border
+            }
+        }
+    }
+    foreach ($child in $c.Controls) { Set-ControlTheme $child $t }
+}
+
+function Set-Theme {
+    $t = Get-Palette
+    foreach ($f in @($script:allForms)) {
+        if ($f.IsDisposed) { continue }
+        Set-ControlTheme $f $t
+        if ($f.IsHandleCreated) {
+            $on = [int]$t.Dark
+            if ([Mouseembler.Native]::DwmSetWindowAttribute($f.Handle, 20, [ref]$on, 4) -ne 0) {
+                [void][Mouseembler.Native]::DwmSetWindowAttribute($f.Handle, 19, [ref]$on, 4)
+            }
+            $f.Invalidate($true)
+        }
+    }
+}
+
+# ---------------------------------------------------------------- small UI builders (flat, square, boxy)
+
+$FontBody = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$FontTitle = New-Object System.Drawing.Font('Segoe UI Semibold', 15)
+$FontCard = New-Object System.Drawing.Font('Segoe UI Semibold', 11)
+$FontSmall = New-Object System.Drawing.Font('Segoe UI', 8.5)
+
+function New-AppForm([string]$title, [int]$w, [int]$h) {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = $title; $f.Font = $FontBody; $f.StartPosition = 'CenterScreen'
+    $f.ClientSize = New-Object System.Drawing.Size($w, [Math]::Min($h, [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height - 60))
+    if ($AppIcon) { $f.Icon = $AppIcon }
+    $f.Add_HandleCreated({ Set-Theme })
+    $script:allForms.Add($f)
+    return $f
+}
+
+function New-Card($parent, [string]$title, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.Tag = 'card'; $p.Location = New-Object System.Drawing.Point($x, $y); $p.Size = New-Object System.Drawing.Size($w, $h)
+    $p.Anchor = 'Top,Left,Right'
+    if ($title) {
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $title; $l.Font = $FontCard; $l.AutoSize = $true; $l.Location = New-Object System.Drawing.Point(16, 12)
+        $p.Controls.Add($l)
+    }
+    $parent.Controls.Add($p)
+    return $p
+}
+
+function New-Text($parent, [string]$text, [int]$x, [int]$y, [string]$style = 'muted', [int]$w = 0) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $text; $l.Tag = $style; $l.Location = New-Object System.Drawing.Point($x, $y)
+    if ($w -gt 0) { $l.Size = New-Object System.Drawing.Size($w, 20); $l.AutoEllipsis = $true; $l.Anchor = 'Top,Left,Right' } else { $l.AutoSize = $true }
+    $parent.Controls.Add($l)
+    return $l
+}
+
+function New-Box($parent, [string]$text, [int]$x, [int]$y, [int]$w) {
+    $t = New-Object System.Windows.Forms.TextBox
+    $t.Text = $text; $t.Location = New-Object System.Drawing.Point($x, $y); $t.Width = $w; $t.Anchor = 'Top,Left,Right'
+    $parent.Controls.Add($t)
+    return $t
+}
+
+function New-Btn($parent, [string]$text, [int]$x, [int]$y, [int]$w, [int]$h = 30, [string]$style = '') {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $text; $b.Tag = $style; $b.Location = New-Object System.Drawing.Point($x, $y); $b.Size = New-Object System.Drawing.Size($w, $h)
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $parent.Controls.Add($b)
+    return $b
+}
+
+function Select-Folder([string]$start) {
+    $d = New-Object System.Windows.Forms.FolderBrowserDialog
+    if ($start -and (Test-Path $start)) { $d.SelectedPath = $start }
+    if ($d.ShowDialog() -eq 'OK') { return $d.SelectedPath }
+    return $null
+}
+
+function Show-Message([string]$text, [string]$buttons = 'OK') {
+    [System.Windows.Forms.MessageBox]::Show($text, $AppName, $buttons)
+}
+
+# ---------------------------------------------------------------- Unity install worker (used by setup and settings)
+
+$script:unityJob = $null
+$unityTimer = New-Object System.Windows.Forms.Timer
+$unityTimer.Interval = 1000
+$unityTimer.Add_Tick({
+    $j = $script:unityJob
+    if (-not $j) { $unityTimer.Stop(); return }
+    $lines = @(Get-Content $j.Log -Encoding utf8 -ErrorAction SilentlyContinue)
+    for ($i = $j.Seen; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^@@UNITY (.+)$') { $settings.unityPath = $Matches[1]; Save-Settings }
+        if ($lines[$i].Trim()) { $j.Label.Text = ($lines[$i] -replace '^@@(STATUS|UNITY) ', '' -replace '^\[\d\d:\d\d:\d\d\]\s*', '') }
+    }
+    $j.Seen = $lines.Count
+    if ($j.Proc.HasExited) {
+        $unityTimer.Stop(); $script:unityJob = $null
+        $ok = $j.Proc.ExitCode -eq 0
+        $j.Button.Enabled = $true
+        if ($ok) { $j.Box.Text = $settings.unityPath; $j.Label.Text = 'Unity is installed. Open Unity Hub once to sign in and add the free Personal licence.' }
+        $j.Status.Text = Get-UnityStatusText
+    }
+})
+
+# Installs Unity in a hidden worker and reports into the given controls.
+function Start-UnityInstall($button, $label, $box, $status) {
+    if ($script:unityJob) { return }
+    $log = Join-Path $env:TEMP ("Mouseembler-unity-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+    $plats = (@($settings.platforms) -join ',')
+    $p = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$ScriptPath`"", '-InstallUnity', '-Platforms', $plats) `
+        -WindowStyle Hidden -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $null = $p.Handle
+    $button.Enabled = $false; $label.Text = 'Starting…'
+    $script:unityJob = @{ Proc = $p; Log = $log; Seen = 0; Button = $button; Label = $label; Box = $box; Status = $status }
+    $unityTimer.Start()
+}
+
+function Get-UnityStatusText {
+    $u = try { Find-Unity $settings.unityPath } catch { $null }
+    $lic = Test-UnityLicense
+    if (-not $u) { return "Unity $UnityVersion not found." }
+    return "Unity $(Get-UnityExeVersion $u) found." + $(if ($lic) { ' Licence found.' } else { ' No licence found yet: open Unity Hub, sign in and add a free Personal licence.' })
+}
+
+# ---------------------------------------------------------------- setup wizard (first run, or Settings > Run setup again)
+
+function Show-SetupWizard {
+    $f = New-AppForm "$AppName setup" 720 540
+    $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false
+
+    $header = New-Object System.Windows.Forms.Panel
+    $header.Tag = 'header'; $header.Dock = 'Top'; $header.Height = 72
+    if ($AppIcon) {
+        $pic = New-Object System.Windows.Forms.PictureBox
+        $pic.Image = [System.Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'Assets\icon.png')); $pic.SizeMode = 'Zoom'
+        $pic.Location = New-Object System.Drawing.Point(20, 12); $pic.Size = New-Object System.Drawing.Size(48, 48)
+        $header.Controls.Add($pic)
+    }
+    $ht = New-Text $header 'Setup' 80 12 'text'; $ht.Font = $FontTitle
+    $hs = New-Text $header '' 82 44 'muted'
+    $f.Controls.Add($header)
+
+    $pages = @()
+    function New-Page { $p = New-Object System.Windows.Forms.Panel; $p.Location = New-Object System.Drawing.Point(0, 72); $p.Size = New-Object System.Drawing.Size(720, 410); $p.Visible = $false; $f.Controls.Add($p); return $p }
+
+    # 1. Welcome
+    $p1 = New-Page; $pages += , @($p1, 'Welcome')
+    $c = New-Card $p1 '' 20 16 680 370
+    New-Text $c "Welcome to $AppName." 16 16 'text' 640 | Out-Null
+    $w = New-Text $c ("This short setup picks the platforms you make avatars for, finds or installs Unity, and chooses where " +
+        "projects go. You can change all of it later in Settings.`r`n`r`nYou will need:`r`n" +
+        "  •  an internet connection (Unity and the VRChat tools are downloaded),`r`n" +
+        "  •  a free Unity account (Unity asks you to sign in once, for its free Personal licence),`r`n" +
+        "  •  a VRChat account, to log in to the VRChat SDK inside Unity when you upload.") 16 46 'muted'
+    $w.AutoSize = $false; $w.Size = New-Object System.Drawing.Size(640, 200)
+
+    # 2. Platforms
+    $p2 = New-Page; $pages += , @($p2, 'Platforms')
+    $c = New-Card $p2 'Which platforms do you make avatars for?' 20 16 680 370
+    $chkPc = New-Object System.Windows.Forms.CheckBox; $chkPc.Text = 'VRChat PC'; $chkPc.Checked = $true; $chkPc.Enabled = $false
+    $chkPc.Location = New-Object System.Drawing.Point(16, 52); $chkPc.AutoSize = $true; $c.Controls.Add($chkPc)
+    $chkQuest = New-Object System.Windows.Forms.CheckBox; $chkQuest.Text = 'VRChat Quest / Android (installs Unity''s Android support, about 3 GB extra)'
+    $chkQuest.Checked = @($settings.platforms) -contains 'vrchat-quest'; $chkQuest.Location = New-Object System.Drawing.Point(16, 82); $chkQuest.AutoSize = $true; $c.Controls.Add($chkQuest)
+    $chkCvr = New-Object System.Windows.Forms.CheckBox; $chkCvr.Text = 'ChilloutVR (coming in a later version)'; $chkCvr.Enabled = $false
+    $chkCvr.Location = New-Object System.Drawing.Point(16, 112); $chkCvr.AutoSize = $true; $c.Controls.Add($chkCvr)
+    $pn = New-Text $c 'VRChat PC scenes are built today. Quest scenes come in a later version; ticking Quest now installs what it will need.' 16 150 'muted'
+    $pn.AutoSize = $false; $pn.Size = New-Object System.Drawing.Size(640, 40)
+
+    # 3. Unity
+    $p3 = New-Page; $pages += , @($p3, 'Unity')
+    $c = New-Card $p3 "Unity $UnityVersion (the version VRChat uses)" 20 16 680 370
+    $uStatus = New-Text $c (Get-UnityStatusText) 16 48 'text' 640
+    New-Text $c 'Unity.exe' 16 82 'muted' | Out-Null
+    $uBox = New-Box $c ($(try { Find-Unity $settings.unityPath } catch { '' })) 16 104 540
+    $uBrowse = New-Btn $c 'Browse…' 564 102 100
+    $uInstall = New-Btn $c 'Install Unity automatically' 16 142 240 34 'primary'
+    $uHub = New-Btn $c 'Open Unity Hub to sign in' 266 142 220 34
+    $uLog = New-Text $c '' 16 186 'muted' 640
+    $uNote = New-Text $c ("If automatic detection missed your Unity, use Browse to pick its Unity.exe (usually in " +
+        "C:\Program Files\Unity\Hub\Editor\$UnityVersion\Editor). The first time, Unity Hub asks you to sign in " +
+        "and to add a free Personal licence (Hub > Preferences > Licenses > Add). Builds cannot start until that is done.") 16 214 'muted'
+    $uNote.AutoSize = $false; $uNote.Size = New-Object System.Drawing.Size(640, 80)
+    $uBrowse.Add_Click({
+        $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Unity.exe|Unity.exe'
+        if ($d.ShowDialog() -eq 'OK') { $uBox.Text = $d.FileName }
+    })
+    $uBox.Add_TextChanged({ if (Test-Path $uBox.Text) { $settings.unityPath = $uBox.Text; Save-Settings; $uStatus.Text = Get-UnityStatusText } })
+    $uHub.Add_Click({ if (Test-Path $HubExe) { Start-Process $HubExe } else { Start-Process 'https://unity.com/download' } })
+    $uInstall.Add_Click({
+        $settings.platforms = @('vrchat-pc') + @(if ($chkQuest.Checked) { 'vrchat-quest' }); Save-Settings
+        Start-UnityInstall $uInstall $uLog $uBox $uStatus
+    })
+
+    # 4. Folders
+    $p4 = New-Page; $pages += , @($p4, 'Folders')
+    $c = New-Card $p4 'Where should projects and shaders come from?' 20 16 680 370
+    New-Text $c 'Folder for new Unity projects' 16 50 'muted' | Out-Null
+    $pBox = New-Box $c $settings.projectsFolder 16 72 540
+    $pBrowse = New-Btn $c 'Browse…' 564 70 100
+    $pBrowse.Add_Click({ $r = Select-Folder $pBox.Text; if ($r) { $pBox.Text = $r } })
+    New-Text $c 'Shaders to import into every project (optional, e.g. a Poiyomi .unitypackage). You can add more later in Settings.' 16 112 'muted' 640 | Out-Null
+    $sBox = New-Object System.Windows.Forms.ListBox; $sBox.Location = New-Object System.Drawing.Point(16, 136); $sBox.Size = New-Object System.Drawing.Size(540, 110)
+    foreach ($s in @($settings.shaderPaths)) { if ($s) { [void]$sBox.Items.Add($s) } }
+    $c.Controls.Add($sBox)
+    $sAdd = New-Btn $c 'Add file…' 564 136 100
+    $sAdd.Add_Click({ $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Unity packages (*.unitypackage)|*.unitypackage'; if ($d.ShowDialog() -eq 'OK') { [void]$sBox.Items.Add($d.FileName) } })
+    $sRem = New-Btn $c 'Remove' 564 172 100
+    $sRem.Add_Click({ if ($sBox.SelectedIndex -ge 0) { $sBox.Items.RemoveAt($sBox.SelectedIndex) } })
+
+    # 5. Updates
+    $p5 = New-Page; $pages += , @($p5, 'Updates')
+    $c = New-Card $p5 'Updates' 20 16 680 370
+    $upd = New-Object System.Windows.Forms.CheckBox; $upd.Text = 'Check for new versions automatically when Mouseembler starts'
+    $upd.Checked = [bool]$settings.autoUpdate; $upd.Location = New-Object System.Drawing.Point(16, 52); $upd.AutoSize = $true; $c.Controls.Add($upd)
+    $un = New-Text $c 'You can change this any time in Settings. Updates are never installed without asking you first.' 16 86 'muted' 640
+
+    # navigation
+    $back = New-Btn $f 'Back' 420 494 90
+    $next = New-Btn $f 'Next' 520 494 180 30 'primary'
+    $script:page = 0
+    $show = {
+        for ($i = 0; $i -lt $pages.Count; $i++) { $pages[$i][0].Visible = ($i -eq $script:page) }
+        $hs.Text = "Step $($script:page + 1) of $($pages.Count): $($pages[$script:page][1])"
+        $back.Enabled = $script:page -gt 0
+        $next.Text = if ($script:page -eq $pages.Count - 1) { 'Finish' } else { 'Next' }
+    }
+    $back.Add_Click({ $script:page--; & $show })
+    $next.Add_Click({
+        if ($script:page -lt $pages.Count - 1) { $script:page++; & $show; return }
+        $settings.platforms = @('vrchat-pc') + @(if ($chkQuest.Checked) { 'vrchat-quest' })
+        if ($uBox.Text -and (Test-Path $uBox.Text)) { $settings.unityPath = $uBox.Text }
+        $settings.projectsFolder = $pBox.Text
+        $settings.shaderPaths = @($sBox.Items | ForEach-Object { [string]$_ })
+        $settings.autoUpdate = $upd.Checked
+        $settings.setupDone = $true
+        Save-Settings
+        $f.DialogResult = 'OK'; $f.Close()
+    })
+    & $show
+    [void]$f.ShowDialog()
+}
+
+# ---------------------------------------------------------------- updates
+
+function Invoke-UpdateCheck([bool]$manual) {
+    try {
+        $r = Get-LatestRelease
+    } catch {
+        if ($manual) { Show-Message "Could not check for updates: $($_.Exception.Message)" | Out-Null }
+        return
+    }
+    if (-not (Test-NewerVersion $r.Version $AppVersion)) {
+        if ($manual) { Show-Message "You have the newest version ($AppVersion)." | Out-Null }
+        return
+    }
+    if (-not $manual -and $settings.skippedVersion -eq $r.Version) { return }
+    $answer = Show-Message "Version $($r.Version) is available (you have $AppVersion).`r`n`r`n$($r.Notes)`r`n`r`nInstall it now? (Yes = install, No = skip this version)" 'YesNoCancel'
+    if ($answer -eq 'No') { $settings.skippedVersion = $r.Version; Save-Settings; return }
+    if ($answer -ne 'Yes') { return }
+    if (-not $r.Url) { Start-Process $r.Page; return }
+    $setup = Join-Path $env:TEMP "MouseemblerSetup-$($r.Version).exe"
+    try { Invoke-WebRequest $r.Url -OutFile $setup -UseBasicParsing } catch { Show-Message "Download failed: $($_.Exception.Message)" | Out-Null; return }
+    Start-Process $setup -ArgumentList '/SILENT', '/CLOSEAPPLICATIONS'
+    [System.Windows.Forms.Application]::Exit()
+}
+
+# ---------------------------------------------------------------- settings window
+
+function Show-Settings {
+    $f = New-AppForm "$AppName settings" 720 760
+    $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false; $f.AutoScroll = $true
+    $note = New-Text $f 'Changes are saved as you make them.' 22 10 'muted'
+
+    $c = New-Card $f 'Appearance' 20 36 680 90
+    $x = 16
+    foreach ($opt in @(@('system', 'Same as Windows'), @('light', 'Light'), @('dark', 'Dark'))) {
+        $rb = New-Object System.Windows.Forms.RadioButton
+        $rb.Text = $opt[1]; $rb.Tag = $opt[0]; $rb.AutoSize = $true; $rb.Location = New-Object System.Drawing.Point($x, 50)
+        $rb.Checked = ($settings.theme -eq $opt[0])
+        $rb.Add_CheckedChanged({ if ($this.Checked) { $settings.theme = [string]$this.Tag; Save-Settings; Set-Theme } })
+        $c.Controls.Add($rb); $x += 170
+    }
+
+    $c = New-Card $f 'Updates' 20 136 680 100
+    $upd = New-Object System.Windows.Forms.CheckBox; $upd.Text = 'Check for new versions automatically'
+    $upd.Checked = [bool]$settings.autoUpdate; $upd.AutoSize = $true; $upd.Location = New-Object System.Drawing.Point(16, 52)
+    $upd.Add_CheckedChanged({ $settings.autoUpdate = $upd.Checked; Save-Settings })
+    $c.Controls.Add($upd)
+    $chk = New-Btn $c 'Check now' 540 46 124
+    $chk.Add_Click({ Invoke-UpdateCheck $true })
+    New-Text $c "Installed version: $AppVersion" 300 54 'muted' | Out-Null
+
+    $c = New-Card $f 'Unity' 20 246 680 150
+    $uStatus = New-Text $c (Get-UnityStatusText) 16 44 'text' 640
+    $uBox = New-Box $c ($(try { Find-Unity $settings.unityPath } catch { $settings.unityPath })) 16 72 432
+    $uBrowse = New-Btn $c 'Browse…' 456 70 100
+    $uFind = New-Btn $c 'Find again' 564 70 100
+    $uInstall = New-Btn $c 'Install Unity' 16 106 160
+    $uHub = New-Btn $c 'Open Unity Hub' 184 106 160
+    $uLog = New-Text $c '' 352 112 'muted' 312
+    $uBox.Add_TextChanged({ if (Test-Path $uBox.Text) { $settings.unityPath = $uBox.Text; Save-Settings; $uStatus.Text = Get-UnityStatusText } })
+    $uBrowse.Add_Click({ $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Unity.exe|Unity.exe'; if ($d.ShowDialog() -eq 'OK') { $uBox.Text = $d.FileName } })
+    $uFind.Add_Click({ $settings.unityPath = ''; $uBox.Text = $(try { Find-Unity '' } catch { '' }); $uStatus.Text = Get-UnityStatusText })
+    $uHub.Add_Click({ if (Test-Path $HubExe) { Start-Process $HubExe } else { Start-Process 'https://unity.com/download' } })
+    $uInstall.Add_Click({
+        Start-UnityInstall $uInstall $uLog $uBox $uStatus
+    })
+
+    $c = New-Card $f 'Projects folder' 20 406 680 84
+    $pBox = New-Box $c $settings.projectsFolder 16 46 540
+    $pBrowse = New-Btn $c 'Browse…' 564 44 100
+    $pBox.Add_TextChanged({ $settings.projectsFolder = $pBox.Text; Save-Settings })
+    $pBrowse.Add_Click({ $r = Select-Folder $pBox.Text; if ($r) { $pBox.Text = $r } })
+
+    $c = New-Card $f 'Shaders imported into every project' 20 500 680 160
+    $sBox = New-Object System.Windows.Forms.ListBox; $sBox.Location = New-Object System.Drawing.Point(16, 44); $sBox.Size = New-Object System.Drawing.Size(540, 100)
+    foreach ($s in @($settings.shaderPaths)) { if ($s) { [void]$sBox.Items.Add($s) } }
+    $c.Controls.Add($sBox)
+    $saveShaders = { $settings.shaderPaths = @($sBox.Items | ForEach-Object { [string]$_ }); Save-Settings }
+    $sFile = New-Btn $c 'Add file…' 564 44 100
+    $sFile.Add_Click({ $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Unity packages (*.unitypackage)|*.unitypackage'; if ($d.ShowDialog() -eq 'OK') { [void]$sBox.Items.Add($d.FileName); & $saveShaders } })
+    $sFolder = New-Btn $c 'Add folder…' 564 80 100
+    $sFolder.Add_Click({ $r = Select-Folder ''; if ($r) { [void]$sBox.Items.Add($r); & $saveShaders } })
+    $sRem = New-Btn $c 'Remove' 564 116 100
+    $sRem.Add_Click({ if ($sBox.SelectedIndex -ge 0) { $sBox.Items.RemoveAt($sBox.SelectedIndex); & $saveShaders } })
+
+    $c = New-Card $f 'Platforms and setup' 20 670 680 80
+    $quest = New-Object System.Windows.Forms.CheckBox; $quest.Text = 'VRChat Quest / Android'; $quest.AutoSize = $true
+    $quest.Checked = @($settings.platforms) -contains 'vrchat-quest'; $quest.Location = New-Object System.Drawing.Point(16, 46)
+    $quest.Add_CheckedChanged({ $settings.platforms = @('vrchat-pc') + @(if ($quest.Checked) { 'vrchat-quest' }); Save-Settings })
+    $c.Controls.Add($quest)
+    $again = New-Btn $c 'Run setup again' 504 40 160
+    $again.Add_Click({ $f.Close(); Show-SetupWizard; Update-MainInfo })
+
+    $f.Add_FormClosed({ Update-MainInfo })
+    [void]$f.ShowDialog()
+}
+
+# ---------------------------------------------------------------- main window
+
+$form = New-AppForm $AppName 900 900
+$form.MinimumSize = New-Object System.Drawing.Size(760, 600)
+
+$header = New-Object System.Windows.Forms.Panel
+$header.Tag = 'header'; $header.Dock = 'Top'; $header.Height = 76
+if ($AppIcon) {
+    $pic = New-Object System.Windows.Forms.PictureBox
+    $pic.Image = [System.Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'Assets\icon.png')); $pic.SizeMode = 'Zoom'
+    $pic.Location = New-Object System.Drawing.Point(20, 14); $pic.Size = New-Object System.Drawing.Size(48, 48)
+    $header.Controls.Add($pic)
+}
+$title = New-Text $header $AppName 80 12 'text'; $title.Font = $FontTitle
+$sub = New-Text $header "Version $AppVersion  ·  turns a folder of Booth packages into ready-to-upload avatar scenes" 82 46 'muted'
+$settingsBtn = New-Btn $header 'Settings' 760 22 116 32
+$settingsBtn.Anchor = 'Top,Right'
+$form.Controls.Add($header)
+
+$body = New-Object System.Windows.Forms.Panel
+$body.Dock = 'Fill'; $body.AutoScroll = $true
+$form.Controls.Add($body)
+$body.BringToFront()
+$W = 860
+
+# Avatar card
+$card = New-Card $body 'Avatar' 20 16 $W 150
+New-Text $card 'Avatar assets folder (a base avatar and the outfits for it; .unitypackage or .zip, subfolders included)' 16 44 'muted' | Out-Null
+$assetsBox = New-Box $card $settings.assetsFolder 16 66 ($W - 150)
+$assetsBrowse = New-Btn $card 'Browse…' ($W - 124) 64 108; $assetsBrowse.Anchor = 'Top,Right'
+$assetsBrowse.Add_Click({ $r = Select-Folder $assetsBox.Text; if ($r) { $assetsBox.Text = $r } })
+New-Text $card 'Project name' 16 104 'muted' | Out-Null
+$nameBox = New-Box $card '' 110 100 260; $nameBox.Anchor = 'Top,Left'
+$info = New-Text $card '' 390 104 'muted' ($W - 406)
+
+# Outfits card
+$card2 = New-Card $body 'Outfits' 20 178 $W 282
+New-Text $card2 'Outfit for the Excellent and Good scenes (worn all the time there; the base''s own clothes are removed), or All outfits' 16 44 'muted' | Out-Null
+$outfitBox = New-Object System.Windows.Forms.ComboBox
+$outfitBox.DropDownStyle = 'DropDownList'; $outfitBox.Location = New-Object System.Drawing.Point(16, 66); $outfitBox.Width = $W - 32; $outfitBox.Anchor = 'Top,Left,Right'
+$card2.Controls.Add($outfitBox)
+$faceBox = New-Object System.Windows.Forms.CheckBox
+$faceBox.Text = 'Set up face and eye tracking (VRChat SDK built-in Face Tracking)'; $faceBox.AutoSize = $true
+$faceBox.Location = New-Object System.Drawing.Point(16, 102); $faceBox.Checked = [bool]$settings.faceTracking
+$faceBox.Add_CheckedChanged({ $settings.faceTracking = $faceBox.Checked; Save-Settings })
+$card2.Controls.Add($faceBox)
+New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 134 'muted' | Out-Null
+$comboList = New-Object System.Windows.Forms.CheckedListBox
+$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 156); $comboList.Size = New-Object System.Drawing.Size(($W - 280), 110)
+$comboList.Anchor = 'Top,Left,Right'
+$card2.Controls.Add($comboList)
+$rl = New-Text $card2 'Aim for rank' ($W - 248) 156 'muted'; $rl.Anchor = 'Top,Right'
+$comboRankBox = New-Object System.Windows.Forms.ComboBox
+$comboRankBox.DropDownStyle = 'DropDownList'; $comboRankBox.Location = New-Object System.Drawing.Point(($W - 248), 178); $comboRankBox.Width = 140; $comboRankBox.Anchor = 'Top,Right'
+foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor') { [void]$comboRankBox.Items.Add($r) }
+$comboRankBox.SelectedItem = 'Good'
+$card2.Controls.Add($comboRankBox)
+$cw = New-Text $card2 'It may not reach this rank: VRChat counts hidden outfits too. It is optimised as close as it can get.' ($W - 248) 210 'muted'
+$cw.AutoSize = $false; $cw.Size = New-Object System.Drawing.Size(232, 56); $cw.Anchor = 'Top,Right'
+$comboList.Add_ItemCheck({
+    param($s, $e)
+    if ($e.NewValue -eq 'Checked' -and $comboList.CheckedItems.Count -ge 3) { $e.NewValue = 'Unchecked'; Show-Message 'Pick up to 3 outfits to combine.' | Out-Null }
+})
+
+# Build row
+$buildBtn = New-Btn $body 'Build avatar project' 20 474 220 44 'primary'
+$buildBtn.Font = $FontCard
+$openBtn = New-Btn $body 'Open in Unity' 250 474 160 44
+$openBtn.Enabled = $false
+
+# Progress card
+$card3 = New-Card $body 'Progress' 20 532 $W 330
+$progress = New-Object System.Windows.Forms.ProgressBar
+$progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
+$card3.Controls.Add($progress)
+$stepLabel = New-Text $card3 'Ready.' 16 64 'text' ($W - 32)
+$liveLabel = New-Text $card3 '' 16 86 'muted' ($W - 32)
+$logBox = New-Object System.Windows.Forms.TextBox
+$logBox.Multiline = $true; $logBox.ReadOnly = $true; $logBox.ScrollBars = 'Both'; $logBox.WordWrap = $false
+$logBox.Font = New-Object System.Drawing.Font('Consolas', 9)
+$logBox.Location = New-Object System.Drawing.Point(16, 112); $logBox.Size = New-Object System.Drawing.Size(($W - 32), 200); $logBox.Anchor = 'Top,Left,Right'
+$card3.Controls.Add($logBox)
+
+# Cards follow the window width.
+$body.Add_Resize({
+    $w = [Math]::Max(700, $body.ClientSize.Width - 40)
+    foreach ($c in @($card, $card2, $card3)) { $c.Width = $w }
+})
+
+function Update-MainInfo {
+    $u = try { Find-Unity $settings.unityPath } catch { $null }
+    $info.Text = "Projects go in $($settings.projectsFolder)  ·  " + $(if ($u) { "Unity $(Get-UnityExeVersion $u)" } else { 'Unity not found (Settings)' }) +
+        "  ·  $(@($settings.shaderPaths | Where-Object { $_ }).Count) shader package(s)"
+}
+
+$firstOutfitLabel = '(the first outfit found)'
+$allOutfitsLabel = '(All outfits: a scene for every rank of every outfit, one folder per outfit)'
+function Update-OutfitList {
+    $outfitBox.Items.Clear(); [void]$outfitBox.Items.Add($firstOutfitLabel); [void]$outfitBox.Items.Add($allOutfitsLabel)
+    $comboList.Items.Clear()
+    foreach ($o in (Get-OutfitCandidates $assetsBox.Text)) { [void]$outfitBox.Items.Add($o); [void]$comboList.Items.Add($o) }
+    $outfitBox.SelectedIndex = 0
+}
+$assetsBox.Add_TextChanged({
+    if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
+    if ($assetsBox.Text -and (Test-Path $assetsBox.Text)) { $settings.assetsFolder = $assetsBox.Text; Save-Settings; Update-OutfitList }
+})
+if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
+Update-OutfitList
+Update-MainInfo
+
+$settingsBtn.Add_Click({ Show-Settings })
+
+# ---------------------------------------------------------------- build progress
+
+$script:buildStarted = $null
+$script:ranksDone = 0
+$script:scenesTotal = 5
+function Update-Progress([string]$line) {
+    $pct = $null
+    if ($line -match 'Resolving VRChat SDK') { $pct = 3; $stepLabel.Text = 'Downloading the VRChat SDK, Modular Avatar, AAO and Meshia' }
+    elseif ($line -match 'Step 1 of 2') { $pct = 10; $stepLabel.Text = 'Step 1 of 2: starting Unity and scanning the avatar folder' }
+    elseif ($line -match 'Importing (\d+)/(\d+): (.*)$') {
+        $pct = 10 + [int](60 * ([int]$Matches[1] - 1) / [int]$Matches[2])
+        $stepLabel.Text = "Step 1 of 2: importing package $($Matches[1]) of $($Matches[2]): $($Matches[3])"
+    }
+    elseif ($line -match 'Building (\d+) scene') { $script:scenesTotal = [Math]::Max(1, [int]$Matches[1]) }
+    elseif ($line -match 'Step 2 of 2') { $pct = 70; $script:ranksDone = 0; $stepLabel.Text = 'Step 2 of 2: building the rank scenes' }
+    elseif ($line -match '\] (Excellent|Good|Medium|Poor|Full) Ok: Placed base') { $stepLabel.Text = "Step 2 of 2: building the $($Matches[1]) scene ($($script:ranksDone + 1) of $($script:scenesTotal))" }
+    elseif ($line -match 'RESULT (.+?)\s+Assets/') {
+        $script:ranksDone++
+        $pct = 70 + [int](30 * $script:ranksDone / $script:scenesTotal)
+        $stepLabel.Text = "Step 2 of 2: $($Matches[1]) scene measured ($($script:ranksDone) of $($script:scenesTotal))"
+    }
+    if ($null -ne $pct) { $progress.Value = [Math]::Max($progress.Value, [Math]::Min(100, $pct)) }
+}
+
+# Opening Unity: wait for the build's batch-mode Unity to let go of the project, start the editor, and show
+# a moving bar until its window appears, so it is clear something is happening.
+$script:openState = $null
+$openTimer = New-Object System.Windows.Forms.Timer
+$openTimer.Interval = 1000
+$openTimer.Add_Tick({
+    $s = $script:openState
+    if (-not $s) { $openTimer.Stop(); return }
+    $elapsed = [int]((Get-Date) - $s.Started).TotalSeconds
+    $procs = @(Get-UnityForProject $s.Project)
+    if (-not $s.Launched) {
+        if (($procs | Where-Object { $_.CommandLine -match '-batchmode' }) -and $elapsed -lt 90) { $stepLabel.Text = "Opening Unity: waiting for the build to finish closing… ($elapsed s)"; return }
+        $editor = $procs | Where-Object { $_.CommandLine -notmatch '-batchmode' } | Select-Object -First 1
+        if ($editor) {
+            try { (New-Object -ComObject WScript.Shell).AppActivate([int]$editor.ProcessId) | Out-Null } catch { }
+        } else {
+            $lock = Join-Path $s.Project 'Temp\UnityLockfile'
+            if (Test-Path $lock) { try { Remove-Item $lock -Force -ErrorAction Stop } catch { } }
+            Start-Process $s.Unity -ArgumentList @('-projectPath', "`"$($s.Project)`"") | Out-Null
+        }
+        $s.Launched = $true; $s.LaunchedAt = Get-Date
+        return
+    }
+    $since = [int]((Get-Date) - $s.LaunchedAt).TotalSeconds
+    $win = Get-Process Unity -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle -like "*$(Split-Path -Leaf $s.Project)*" } | Select-Object -First 1
+    if ($win -and $win.MainWindowTitle -notmatch 'Completing|Importing|Loading|Initializing|Compiling') {
+        $openTimer.Stop(); $script:openState = $null
+        $progress.Style = 'Continuous'; $progress.Value = 100
+        $stepLabel.Text = "Unity is open. Log in to the VRChat SDK (VRChat SDK > Show Control Panel), pick a scene and upload."
+        $liveLabel.Text = ''
+        return
+    }
+    $stepLabel.Text = "Opening the project in Unity… ($since s; the first time can take a few minutes)"
+    $liveLabel.Text = if ($win) { "Unity: $($win.MainWindowTitle)" } else { 'Unity is starting…' }
+    if ($since -gt 600) { $openTimer.Stop(); $script:openState = $null; $progress.Style = 'Continuous'; $stepLabel.Text = 'Unity is taking a long time to open; check the Unity window.' }
+})
+
+function Open-InUnity([string]$project) {
+    $u = try { Find-Unity $settings.unityPath } catch { $null }
+    if (-not $u) { Show-Message 'Unity was not found. Set it in Settings.' | Out-Null; return }
+    $progress.Style = 'Marquee'; $progress.MarqueeAnimationSpeed = 30
+    $stepLabel.Text = 'Opening the project in Unity…'
+    $script:openState = @{ Project = $project; Unity = $u; Started = Get-Date; Launched = $false }
+    $openTimer.Start()
+}
+
+$script:worker = $null
+$script:logFile = $null
+$script:logSeen = 0
+$script:lastProject = $null
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 1000
+$timer.Add_Tick({
+    if ($script:logFile -and (Test-Path $script:logFile)) {
+        $lines = @(Get-Content $script:logFile -Encoding utf8 -ErrorAction SilentlyContinue)
+        for ($i = $script:logSeen; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ($line.StartsWith('@@STATUS ')) { $liveLabel.Text = $line.Substring(9); continue }
+            $logBox.AppendText($line + "`r`n")
+            Update-Progress $line
+        }
+        $script:logSeen = $lines.Count
+    }
+    if ($script:worker -and $script:worker.HasExited) {
+        $script:worker.WaitForExit()
+        $ok = $script:worker.ExitCode -eq 0
+        if (-not $ok -and $null -eq $script:worker.ExitCode -and (Test-Path $script:logFile)) {
+            $ok = [bool](Select-String -Path $script:logFile -SimpleMatch -Quiet -Pattern '] Done. Project:')
+        }
+        $script:worker = $null
+        $timer.Stop()
+        $buildBtn.Enabled = $true
+        $openBtn.Enabled = $ok
+        $mins = if ($script:buildStarted) { [int]((Get-Date) - $script:buildStarted).TotalMinutes } else { 0 }
+        $liveLabel.Text = ''
+        if ($ok) {
+            $progress.Value = 100
+            $logBox.AppendText("`r`nAll done in $mins min. Opening the project in Unity…`r`n")
+            Open-InUnity $script:lastProject
+        } else {
+            $stepLabel.Text = "Stopped after $mins min. See the log below."
+            $logBox.AppendText("`r`nThe build stopped. The lines above say why.`r`n")
+        }
+    }
+})
+
+$buildBtn.Add_Click({
+    if (-not $assetsBox.Text -or -not (Test-Path $assetsBox.Text)) { Show-Message 'Pick the folder that holds the avatar packages first.' | Out-Null; return }
+    $u = try { Find-Unity $settings.unityPath } catch { $null }
+    if (-not $u) { Show-Message "Unity $UnityVersion was not found. Install it or pick it in Settings > Unity." | Out-Null; Show-Settings; return }
+    if ($comboList.CheckedItems.Count -eq 1) { Show-Message 'Tick at least 2 outfits to combine, or none.' | Out-Null; return }
+
+    $name = if ($nameBox.Text) { $nameBox.Text } else { (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
+    $script:lastProject = Join-Path $settings.projectsFolder $name
+    $script:logFile = Join-Path $env:TEMP ("Mouseembler-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+    $script:logSeen = 0
+    $logBox.Clear(); $progress.Style = 'Continuous'; $progress.Value = 0
+    $stepLabel.Text = 'Starting…'; $liveLabel.Text = ''
+    $script:buildStarted = Get-Date
+    $openTimer.Stop(); $script:openState = $null
+
+    $shaderList = @($settings.shaderPaths | Where-Object { $_ })
+    $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$ScriptPath`"", '-Run',
+        '-Assets', "`"$($assetsBox.Text)`"", '-ProjectsFolder', "`"$($settings.projectsFolder)`"", '-ProjectName', "`"$name`"", '-UnityPath', "`"$u`"")
+    if ($shaderList.Count -gt 0) { $argsList += '-Shaders'; $argsList += "`"$($shaderList -join '|')`"" }
+    if ($outfitBox.SelectedItem -eq $allOutfitsLabel) { $argsList += '-AllOutfits' }
+    elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }
+    if ($faceBox.Checked) { $argsList += '-FaceTracking' }
+    if ($comboList.CheckedItems.Count -ge 2) {
+        $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
+        $argsList += '-ComboRank'; $argsList += [string]$comboRankBox.SelectedItem
+    }
+
+    $script:worker = Start-Process powershell.exe -ArgumentList $argsList -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput $script:logFile -RedirectStandardError ($script:logFile + '.err')
+    # Touch the handle now: without it, a process started with -PassThru reports no exit code once it ends.
+    $null = $script:worker.Handle
+    $buildBtn.Enabled = $false; $openBtn.Enabled = $false
+    $timer.Start()
+})
+
+$openBtn.Add_Click({ if ($script:lastProject) { Open-InUnity $script:lastProject } })
+
+# ---------------------------------------------------------------- start
+
+# Follow Windows' light/dark mode and accent colour live (when the theme is "Same as Windows").
+$script:themeKey = ''
+$themeTimer = New-Object System.Windows.Forms.Timer
+$themeTimer.Interval = 2000
+$themeTimer.Add_Tick({
+    $t = Get-Palette
+    $key = "$($settings.theme)/$($t.Dark)/$($t.Accent.ToArgb())"
+    if ($key -ne $script:themeKey) { $script:themeKey = $key; Set-Theme }
+})
+$themeTimer.Start()
+
+$form.Add_Shown({
+    if (-not $settings.setupDone) { Show-SetupWizard; Update-MainInfo; Set-Theme }
+    if ($settings.autoUpdate -and $AppVersion -notmatch 'dev') { Invoke-UpdateCheck $false }
+})
+Set-Theme
+[void]$form.ShowDialog()

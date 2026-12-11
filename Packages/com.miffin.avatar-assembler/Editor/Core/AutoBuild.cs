@@ -256,6 +256,7 @@ namespace Miffin.AvatarAssembler
                 var config = LoadConfig();
                 LibraryIndex.UseProjectLocalIndex();
                 AssemblerSettings.instance.faceTracking = config.faceTracking;
+                SetupVrchatLayers();
                 var plan = JsonUtility.FromJson<Plan>(File.ReadAllText(PlanPath));
                 var target = TargetRegistry.Get(AvatarTargets.PcVrchat);
                 if (target == null) { Fail("The VRChat Avatars SDK is missing from the project."); return; }
@@ -391,6 +392,31 @@ namespace Miffin.AvatarAssembler
             {
                 Debug.LogException(e);
                 Fail(e.Message);
+            }
+        }
+
+        /// <summary>
+        /// VRChat's layers and collision matrix, which the SDK's builder asks for. A project made without the
+        /// VCC template does not have them yet; the SDK's own "Setup Layers" code does it (VRCCore-Editor).
+        /// </summary>
+        private static void SetupVrchatLayers()
+        {
+            try
+            {
+                var type = AppDomain.CurrentDomain.GetAssemblies()
+                    .SelectMany(a => { try { return a.GetTypes(); } catch { return Type.EmptyTypes; } })
+                    .FirstOrDefault(t => t.Name == "UpdateLayers");
+                if (type == null) return;
+                foreach (var name in new[] { "SetupEditorLayers", "SetupCollisionLayerMatrix" })
+                {
+                    var m = type.GetMethod(name, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+                        null, Type.EmptyTypes, null);
+                    m?.Invoke(null, null);
+                }
+            }
+            catch (Exception e)
+            {
+                Log("Could not set up VRChat's layers automatically (the SDK will offer a Fix button): " + e.Message);
             }
         }
 
