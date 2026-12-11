@@ -18,7 +18,9 @@ namespace Miffin.AvatarAssembler.Meshia
         public void Process(AssembleContext ctx)
         {
             if (ctx.target == null || ctx.target.Target != AvatarTargets.PcVrchat) return;
-            var target = AssemblerSettings.instance.pcTriangleTarget;
+            var rank = RankContext.Current;
+            if (rank != null && rank.Unlimited) return;
+            var target = rank != null ? rank.triangles : AssemblerSettings.instance.pcTriangleTarget;
             if (target <= 0) return;
 
             var total = ctx.root.GetComponentsInChildren<Renderer>(true).Sum(r => (long)Triangles(r));

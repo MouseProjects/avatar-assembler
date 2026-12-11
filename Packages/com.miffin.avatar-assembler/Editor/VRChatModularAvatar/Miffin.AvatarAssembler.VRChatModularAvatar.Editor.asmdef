@@ -1,9 +1,10 @@
-{
+﻿{
     "name": "Miffin.AvatarAssembler.VRChatModularAvatar.Editor",
     "rootNamespace": "Miffin.AvatarAssembler.VRChatModularAvatar",
     "references": [
         "Miffin.AvatarAssembler.Editor",
         "nadena.dev.modular-avatar.core",
+        "nadena.dev.ndmf",
         "VRC.SDKBase",
         "VRC.SDK3A"
     ],
@@ -15,7 +16,12 @@
     "overrideReferences": true,
     "precompiledReferences": [
         "VRCSDKBase.dll",
-        "VRCSDK3A.dll"
+        "VRCSDK3A.dll",
+        "VRCSDKBase-Editor.dll",
+        "VRCSDK3A-Editor.dll",
+        "VRCCore-Editor.dll",
+        "VRC.Dynamics.dll",
+        "VRC.SDK3.Dynamics.PhysBone.dll"
     ],
     "autoReferenced": false,
     "defineConstraints": [

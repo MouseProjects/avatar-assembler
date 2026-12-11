@@ -98,7 +98,7 @@ namespace Miffin.AvatarAssembler
         /// </summary>
         public static GameObject CreateTargetScene(AvatarRecipe recipe, IAvatarTarget target, GenerateResult result)
         {
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            if (!Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
             {
                 result.Add(CheckSeverity.Info, "Cancelled.");
                 return null;
@@ -106,7 +106,8 @@ namespace Miffin.AvatarAssembler
 
             var folder = RecipeFolder(recipe);
             EnsureFolder(folder);
-            var scenePath = $"{folder}/{SafeName(recipe.AvatarName)}_{target.SceneSuffix}.unity";
+            var rankSuffix = RankContext.Current != null ? "_" + RankContext.Current.name : "";
+            var scenePath = $"{folder}/{SafeName(recipe.AvatarName)}_{target.SceneSuffix}{rankSuffix}.unity";
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
             var placed = new List<PlacedPart>();

@@ -17,7 +17,29 @@ namespace Miffin.AvatarAssembler
 
         private static LibraryIndex _instance;
 
-        public static string FilePath => Path.Combine(AssemblerSettings.DataFolder, "library.json");
+        /// <summary>
+        /// A project made by the launcher keeps its own index (of the avatar folder it was built from) in
+        /// &lt;project&gt;/AvatarAssembler/library.json. Other projects share the per-user index.
+        /// </summary>
+        public static string FilePath
+        {
+            get
+            {
+                var local = ProjectLocalPath;
+                return File.Exists(local) ? local : Path.Combine(AssemblerSettings.DataFolder, "library.json");
+            }
+        }
+
+        public static string ProjectLocalPath =>
+            Path.Combine(Directory.GetParent(Application.dataPath).FullName, "AvatarAssembler", "library.json");
+
+        /// <summary>Makes this project use its own index from now on.</summary>
+        public static void UseProjectLocalIndex()
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ProjectLocalPath));
+            if (!File.Exists(ProjectLocalPath)) File.WriteAllText(ProjectLocalPath, JsonUtility.ToJson(new LibraryIndex(), true));
+            _instance = null;
+        }
 
         public static LibraryIndex Instance
         {

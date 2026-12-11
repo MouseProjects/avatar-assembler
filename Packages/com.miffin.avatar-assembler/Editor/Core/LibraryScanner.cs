@@ -14,13 +14,27 @@ namespace Miffin.AvatarAssembler
         private static readonly string[] Extensions = { ".unitypackage", ".zip" };
 
         /// <summary>Scans the configured library root. Returns null if cancelled or the root is unreachable.</summary>
-        public static LibraryIndex Scan()
+        public static LibraryIndex Scan() => Scan(LibraryRoot);
+
+        /// <summary>The root the current index was scanned from, or the one in Preferences.</summary>
+        public static string LibraryRoot
+        {
+            get
+            {
+                var indexed = LibraryIndex.Instance.libraryRoot;
+                return File.Exists(LibraryIndex.ProjectLocalPath) && !string.IsNullOrEmpty(indexed)
+                    ? indexed
+                    : AssemblerSettings.instance.libraryRoot;
+            }
+        }
+
+        public static LibraryIndex Scan(string root)
         {
             var settings = AssemblerSettings.instance;
-            var root = settings.libraryRoot;
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
             {
-                EditorUtility.DisplayDialog("Avatar Assembler",
+                if (Application.isBatchMode) Debug.LogError("[Avatar Assembler] Folder can't be reached: " + root);
+                else EditorUtility.DisplayDialog("Avatar Assembler",
                     "The library root can't be reached:\n" + root +
                     "\n\nCheck the path in Preferences > Avatar Assembler and that the network share is online.", "OK");
                 return null;
@@ -181,7 +195,7 @@ namespace Miffin.AvatarAssembler
 
         public static string ToAbsolute(string relativePath)
         {
-            var root = AssemblerSettings.instance.libraryRoot;
+            var root = LibraryRoot;
             return Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
         }
     }

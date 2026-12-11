@@ -95,6 +95,9 @@ namespace Miffin.AvatarAssembler
         public static IReadOnlyList<IAvatarPostProcessor> PostProcessors =>
             _postProcessors ?? (_postProcessors = Create<IAvatarPostProcessor>().OrderBy(p => p.Order).ToList());
 
+        private static List<IRankMeasurer> _measurers;
+        public static IRankMeasurer Measurer => (_measurers ?? (_measurers = Create<IRankMeasurer>())).FirstOrDefault();
+
         public static IAvatarTarget Get(AvatarTargets target) => Targets.FirstOrDefault(t => t.Target == target);
 
         /// <summary>Shown for targets that have no implementation in this project yet.</summary>

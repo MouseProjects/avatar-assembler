@@ -1,0 +1,461 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace Miffin.AvatarAssembler
+{
+    /// <summary>
+    /// The automatic pipeline the launcher runs, in two Unity batch runs (scripts in the imported packages
+    /// have to compile in between):
+    ///   1. ImportStage:   scan the avatar folder, import shaders, the newest base and everything made for it.
+    ///   2. GenerateStage: one recipe per base, one scene per performance rank, each measured and reported.
+    /// Settings come from &lt;project&gt;/AvatarAssembler/autobuild.json, written by the launcher.
+    /// </summary>
+    public static class AutoBuild
+    {
+        [Serializable]
+        public class Config
+        {
+            public string assetsFolder;
+            public List<string> shaderPaths = new List<string>();
+            public List<string> ranks = new List<string> { "Excellent", "Good", "Medium", "Poor", "Full" };
+            public string openRank = "Good";
+        }
+
+        [Serializable]
+        public class PlannedAvatar
+        {
+            public string baseId;
+            public string baseItem;
+            public List<string> parts = new List<string>();
+        }
+
+        [Serializable]
+        public class Plan
+        {
+            public List<PlannedAvatar> avatars = new List<PlannedAvatar>();
+        }
+
+        private static string Dir => Path.Combine(Directory.GetParent(Application.dataPath).FullName, "AvatarAssembler");
+        private static string ConfigPath => Path.Combine(Dir, "autobuild.json");
+        private static string PlanPath => Path.Combine(Dir, "plan.json");
+        public static string ReportPath => Path.Combine(Dir, "report.txt");
+
+        private static void Log(string message) => Debug.Log("[Avatar Assembler] " + message);
+
+        // ------------------------------------------------------------------ stage 1
+
+        /// <summary>
+        /// Run without -quit: the packages are imported one after another as the editor ticks, surviving the
+        /// script reloads they cause, and Unity exits by itself when the last one is in.
+        /// </summary>
+        public static void ImportStage()
+        {
+            try
+            {
+                var config = LoadConfig();
+                LibraryIndex.UseProjectLocalIndex();
+                var index = LibraryScanner.Scan(config.assetsFolder);
+                if (index == null) { Fail("Could not scan " + config.assetsFolder); return; }
+                Log($"Found {index.items.Count} packages in {config.assetsFolder}");
+
+                var queue = new ImportQueue();
+
+                // Shaders the user pointed at come first, so materials find them when the avatar imports.
+                var userShaders = ShaderPackages(config.shaderPaths).ToList();
+                foreach (var pkg in userShaders) queue.Add(pkg, "shader " + Path.GetFileName(pkg));
+                var families = new HashSet<string>(userShaders.Select(ShaderFamily).Where(f => f != null));
+
+                var items = Deduplicate(index.items);
+                var plan = new Plan();
+                var byBase = items.Where(i => i.kind == AssetKind.Base)
+                    .GroupBy(b => b.bases.FirstOrDefault() ?? b.DisplayName, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.OrderByDescending(VersionOf).ThenByDescending(i => i.lastWriteUtcTicks).First())
+                    .ToList();
+                if (byBase.Count == 0) { Fail("No base avatar package was recognised in " + config.assetsFolder); return; }
+
+                foreach (var shader in items.Where(i => i.kind == AssetKind.Shader))
+                {
+                    var family = ShaderFamily(shader.fileName);
+                    if (family != null && families.Contains(family))
+                    {
+                        Log($"Skipping {shader.fileName}: you gave a {family} shader already.");
+                        continue;
+                    }
+                    PackageImporter.Prepare(shader, null, out var pkgs);
+                    foreach (var p in pkgs) queue.Add(p, "shader " + shader.fileName);
+                    if (family != null) families.Add(family);
+                }
+
+                foreach (var b in byBase)
+                {
+                    var id = b.bases.FirstOrDefault() ?? b.DisplayName;
+                    var planned = new PlannedAvatar { baseId = id, baseItem = b.relativePath };
+                    Log($"Base {id}: {b.relativePath}");
+                    PackageImporter.Prepare(b, InnerFor(b, id), out var basePkgs);
+                    foreach (var p in basePkgs) queue.Add(p, "base " + b.fileName);
+
+                    // Hair swaps are left out for now: they need the base's own hair hidden.
+                    foreach (var part in items.Where(i => i.kind == AssetKind.Outfit || i.kind == AssetKind.Accessory))
+                    {
+                        var forThis = part.bases.Count == 0
+                            ? byBase.Count == 1
+                            : part.bases.Contains(id, StringComparer.OrdinalIgnoreCase);
+                        if (!forThis) continue;
+                        var prefabs = PackageImporter.Prepare(part, InnerFor(part, id), out var partPkgs);
+                        if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); continue; }
+                        Log($"  {part.kind}: {part.relativePath}");
+                        foreach (var p in partPkgs) queue.Add(p, part.kind.ToString().ToLowerInvariant() + " " + part.fileName);
+                        planned.parts.Add(part.relativePath);
+                    }
+                    plan.avatars.Add(planned);
+                }
+
+                File.WriteAllText(PlanPath, JsonUtility.ToJson(plan, true));
+                Log($"Planned {plan.avatars.Count} avatar(s), {plan.avatars.Sum(a => a.parts.Count)} part(s); importing {queue.packages.Count} package(s).");
+                queue.Save();
+                ImportQueue.Resume();
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                Fail(e.Message);
+            }
+        }
+
+        [Serializable]
+        private class ImportQueue
+        {
+            public List<string> packages = new List<string>();
+            public List<string> labels = new List<string>();
+            public int next;
+            public bool currentDone = true;
+
+            private static string QueuePath => Path.Combine(Dir, "import-queue.json");
+            private static bool _hooked;
+
+            public void Add(string path, string label)
+            {
+                if (packages.Contains(path)) return;
+                packages.Add(path);
+                labels.Add(label);
+            }
+
+            public void Save() => File.WriteAllText(QueuePath, JsonUtility.ToJson(this, true));
+
+            private static ImportQueue Load() =>
+                File.Exists(QueuePath) ? JsonUtility.FromJson<ImportQueue>(File.ReadAllText(QueuePath)) : null;
+
+            /// <summary>Called at start and after every script reload while a queue file exists.</summary>
+            public static void Resume()
+            {
+                var q = Load();
+                if (q == null) return;
+                if (!_hooked)
+                {
+                    _hooked = true;
+                    AssetDatabase.importPackageCompleted += _ => Advance(true);
+                    AssetDatabase.importPackageFailed += (name, error) => { Log($"Import failed: {name}: {error}"); Advance(false); };
+                    AssetDatabase.importPackageCancelled += _ => Advance(false);
+                }
+                // A reload can land between an import finishing and its event; importing again is harmless.
+                if (!q.currentDone) q.next = Math.Max(0, q.next - 1);
+                q.currentDone = true;
+                q.Save();
+                EditorApplication.delayCall += StartNext;
+            }
+
+            private static void Advance(bool ok)
+            {
+                var q = Load();
+                if (q == null) return;
+                q.currentDone = true;
+                q.Save();
+                EditorApplication.delayCall += StartNext;
+            }
+
+            private static void StartNext()
+            {
+                var q = Load();
+                if (q == null || !q.currentDone) return;
+                if (q.next >= q.packages.Count)
+                {
+                    File.Delete(QueuePath);
+                    AssetDatabase.SaveAssets();
+                    Log("Import stage done.");
+                    if (Application.isBatchMode) EditorApplication.Exit(0);
+                    return;
+                }
+                var i = q.next++;
+                q.currentDone = false;
+                q.Save();
+                Log($"Importing {i + 1}/{q.packages.Count}: {q.labels[i]}");
+                AssetDatabase.ImportPackage(q.packages[i], false);
+            }
+
+            [InitializeOnLoadMethod]
+            private static void AfterReload()
+            {
+                if (Application.isBatchMode && File.Exists(QueuePath)) EditorApplication.delayCall += Resume;
+            }
+        }
+
+        // ------------------------------------------------------------------ stage 2
+
+        public static void GenerateStage()
+        {
+            try
+            {
+                var config = LoadConfig();
+                LibraryIndex.UseProjectLocalIndex();
+                var plan = JsonUtility.FromJson<Plan>(File.ReadAllText(PlanPath));
+                var target = TargetRegistry.Get(AvatarTargets.PcVrchat);
+                if (target == null) { Fail("The VRChat Avatars SDK is missing from the project."); return; }
+
+                var report = new StringBuilder();
+                string openScene = null;
+                var scenes = 0;
+                foreach (var planned in plan.avatars)
+                {
+                    var recipe = CreateRecipe(planned, report);
+                    if (recipe == null) continue;
+                    report.AppendLine($"== {recipe.AvatarName} (PC VRChat) ==");
+
+                    foreach (var rankName in config.ranks)
+                    {
+                        var rank = RankBudget.PcByName(rankName);
+                        if (rank == null) continue;
+                        RankContext.Current = rank;
+                        // VRChat counts hidden outfits too, so a ranked scene carries one outfit (the default,
+                        // switchable with the base's own clothes) and no accessories. Full keeps everything.
+                        var firstOutfit = recipe.data.parts.FirstOrDefault(p => p.kind == AssetKind.Outfit);
+                        foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit;
+                        try
+                        {
+                            var result = target.Generate(recipe);
+                            foreach (var c in result.checks)
+                                Log($"{rank.name} {c.severity}: {c.message}");
+                            var errors = result.checks.Where(c => c.severity == CheckSeverity.Error).ToList();
+
+                            var measured = Measure(recipe.AvatarName);
+                            var line = $"{rank.name,-10} {result.scenePath}  ->  measured {measured?.overall ?? "not measured"}";
+                            report.AppendLine(line);
+                            Log("RESULT " + line);
+                            if (measured != null)
+                                foreach (var l in measured.lines) report.AppendLine("             " + l);
+                            foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);
+
+                            if (!string.IsNullOrEmpty(result.scenePath)) scenes++;
+                            if (string.Equals(rank.name, config.openRank, StringComparison.OrdinalIgnoreCase) || openScene == null)
+                                openScene = result.scenePath;
+                        }
+                        finally
+                        {
+                            RankContext.Current = null;
+                            foreach (var p in recipe.data.parts) p.enabled = true;
+                        }
+                    }
+                    report.AppendLine();
+                }
+
+                if (scenes == 0)
+                {
+                    File.WriteAllText(ReportPath, report.ToString());
+                    Fail("No scene could be made. The lines above say why.");
+                    return;
+                }
+                report.AppendLine("Scenes keep every original mesh; PhysBone trimming, polygon reduction and AAO merging");
+                report.AppendLine("are applied in each scene's setup and at upload. Open a scene, log in to the VRChat SDK,");
+                report.AppendLine("pick the avatar in the Builder and upload.");
+                File.WriteAllText(ReportPath, report.ToString());
+                Log("Report written to " + ReportPath);
+
+                AssetDatabase.SaveAssets();
+                if (!string.IsNullOrEmpty(openScene)) EditorSceneManager.OpenScene(openScene);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                Fail(e.Message);
+            }
+        }
+
+        private static RankMeasurement Measure(string avatarName)
+        {
+            var measurer = TargetRegistry.Measurer;
+            if (measurer == null) return null;
+            var root = UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects()
+                .FirstOrDefault(g => g.name == avatarName);
+            return root == null ? null : measurer.Measure(root, false);
+        }
+
+        private static AvatarRecipe CreateRecipe(PlannedAvatar planned, StringBuilder report)
+        {
+            var baseItem = LibraryIndex.Instance.Find(planned.baseItem);
+            var basePrefab = PickPrefab(baseItem, planned.baseId, wantAvatar: true);
+            if (basePrefab == null)
+            {
+                report.AppendLine($"{planned.baseId}: no avatar prefab (with a VRC Avatar Descriptor) found in {planned.baseItem}.");
+                return null;
+            }
+
+            var folder = $"{AssemblerSettings.instance.outputFolder.TrimEnd('/')}/{TargetSceneUtility.SafeName(planned.baseId)}";
+            TargetSceneUtility.EnsureFolder(folder);
+            var path = $"{folder}/{TargetSceneUtility.SafeName(planned.baseId)}.asset";
+            var recipe = AssetDatabase.LoadAssetAtPath<AvatarRecipe>(path);
+            if (recipe == null)
+            {
+                recipe = ScriptableObject.CreateInstance<AvatarRecipe>();
+                AssetDatabase.CreateAsset(recipe, path);
+            }
+
+            recipe.data = new RecipeData { avatarName = planned.baseId, targets = AvatarTargets.PcVrchat };
+            recipe.data.basePart = new RecipePart { kind = AssetKind.Base, libraryPath = baseItem.relativePath };
+            recipe.data.basePart.SetPrefab(basePrefab);
+            Log($"{planned.baseId}: base prefab {AssetDatabase.GetAssetPath(basePrefab)}");
+
+            foreach (var partPath in planned.parts)
+            {
+                var item = LibraryIndex.Instance.Find(partPath);
+                var prefab = PickPrefab(item, planned.baseId, wantAvatar: false);
+                if (prefab == null)
+                {
+                    report.AppendLine($"  skipped {partPath}: no outfit prefab found after import.");
+                    continue;
+                }
+                var part = new RecipePart { kind = item.kind, libraryPath = item.relativePath };
+                part.SetPrefab(prefab);
+                recipe.data.parts.Add(part);
+                Log($"{planned.baseId}: {item.kind} {AssetDatabase.GetAssetPath(prefab)}");
+            }
+
+            EditorUtility.SetDirty(recipe);
+            AssetDatabase.SaveAssets();
+            return recipe;
+        }
+
+        /// <summary>
+        /// For a base: the first prefab with a VRC Avatar Descriptor and a humanoid Animator.
+        /// For a part: a prefab without a descriptor (Booth outfits often also ship a whole avatar wearing
+        /// the outfit), preferring one named for the base.
+        /// </summary>
+        private static GameObject PickPrefab(LibraryItem item, string baseId, bool wantAvatar)
+        {
+            if (item?.prefabs == null) return null;
+            var names = AssemblerSettings.instance.knownBases
+                .Where(k => string.Equals(k.id, baseId, StringComparison.OrdinalIgnoreCase))
+                .SelectMany(k => k.AllNames()).DefaultIfEmpty(baseId).ToList();
+
+            var candidates = new List<(GameObject go, int score)>();
+            for (var i = 0; i < item.prefabs.Count; i++)
+            {
+                var p = item.prefabs[i];
+                var path = AssetDatabase.GUIDToAssetPath(p.guid);
+                if (string.IsNullOrEmpty(path)) path = p.assetPath;
+                var go = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (go == null) continue;
+
+                var isAvatar = go.GetComponents<Component>().Any(c => c != null && c.GetType().Name == "VRCAvatarDescriptor");
+                if (isAvatar != wantAvatar) continue;
+                if (wantAvatar)
+                {
+                    var anim = go.GetComponent<Animator>();
+                    if (anim == null || anim.avatar == null || !anim.avatar.isHuman) continue;
+                }
+                else if (go.GetComponentInChildren<Renderer>(true) == null) continue;
+
+                var lower = path.ToLowerInvariant();
+                var score = i; // the importer's own ranking
+                if (names.Any(n => path.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0)) score -= 50;
+                if (lower.Contains("quest") || lower.Contains("android") || lower.Contains("mobile")) score += 100;
+                candidates.Add((go, score));
+            }
+            return candidates.OrderBy(c => c.score).Select(c => c.go).FirstOrDefault();
+        }
+
+        // ------------------------------------------------------------------ helpers
+
+        private static Config LoadConfig()
+        {
+            if (!File.Exists(ConfigPath)) throw new FileNotFoundException("Missing " + ConfigPath);
+            return JsonUtility.FromJson<Config>(File.ReadAllText(ConfigPath));
+        }
+
+        private static void Fail(string message)
+        {
+            Debug.LogError("[Avatar Assembler] FAILED: " + message);
+            try { File.AppendAllText(ReportPath, "FAILED: " + message + Environment.NewLine); } catch (Exception) { }
+            if (Application.isBatchMode) EditorApplication.Exit(1);
+        }
+
+        /// <summary>A file, or the .unitypackage files in a folder (newest one if they sit deeper down).</summary>
+        private static IEnumerable<string> ShaderPackages(IEnumerable<string> paths)
+        {
+            foreach (var raw in paths ?? Enumerable.Empty<string>())
+            {
+                var path = raw?.Trim().Trim('"');
+                if (string.IsNullOrEmpty(path)) continue;
+                if (File.Exists(path))
+                {
+                    if (path.EndsWith(".unitypackage", StringComparison.OrdinalIgnoreCase)) yield return path;
+                    continue;
+                }
+                if (!Directory.Exists(path)) { Log("Shader path not found: " + path); continue; }
+                var top = Directory.GetFiles(path, "*.unitypackage");
+                if (top.Length > 0)
+                {
+                    foreach (var f in top) yield return f;
+                    continue;
+                }
+                var newest = Directory.GetFiles(path, "*.unitypackage", SearchOption.AllDirectories)
+                    .OrderByDescending(f => File.GetLastWriteTimeUtc(f)).FirstOrDefault();
+                if (newest != null) yield return newest;
+            }
+        }
+
+        private static string ShaderFamily(string fileOrPath)
+        {
+            var n = Path.GetFileName(fileOrPath ?? "").ToLowerInvariant();
+            if (n.Contains("poi")) return "Poiyomi";
+            if (n.Contains("liltoon") || n.Contains("lil toon")) return "lilToon";
+            return null;
+        }
+
+        /// <summary>
+        /// Folders often hold both a zip and the package extracted from it, and old versions next to new
+        /// ones. A loose .unitypackage wins over a zip that contains a package with the same file name.
+        /// </summary>
+        private static List<LibraryItem> Deduplicate(List<LibraryItem> items)
+        {
+            var loose = new HashSet<string>(items.Where(i => !i.IsZip).Select(i => i.fileName), StringComparer.OrdinalIgnoreCase);
+            return items.Where(i => !(i.IsZip && i.innerPackages.Count > 0 &&
+                                      i.innerPackages.All(p => loose.Contains(Path.GetFileName(p.Replace('\\', '/'))))))
+                .ToList();
+        }
+
+        /// <summary>For a zip with several packages, the one named for the base, if any.</summary>
+        private static string InnerFor(LibraryItem item, string baseId)
+        {
+            if (!item.IsZip || item.innerPackages.Count <= 1) return null;
+            var names = AssemblerSettings.instance.knownBases
+                .Where(k => string.Equals(k.id, baseId, StringComparison.OrdinalIgnoreCase))
+                .SelectMany(k => k.AllNames()).DefaultIfEmpty(baseId).ToList();
+            return item.innerPackages.FirstOrDefault(p => names.Any(n => p.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0));
+        }
+
+        private static readonly Regex VersionRegex = new Regex(@"v?(\d+(?:\.\d+)+)", RegexOptions.IgnoreCase);
+
+        private static Version VersionOf(LibraryItem item)
+        {
+            var m = VersionRegex.Match(item.fileName);
+            if (m.Success && Version.TryParse(m.Groups[1].Value, out var v)) return v;
+            return new Version(0, 0);
+        }
+    }
+}

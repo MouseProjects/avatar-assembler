@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -31,7 +31,22 @@ namespace Miffin.AvatarAssembler
         /// </summary>
         public static List<PackagePrefab> Import(LibraryItem item, string innerPackage = null)
         {
-            var localPackages = new List<string>();
+            var prefabs = Prepare(item, innerPackage, out var localPackages);
+            foreach (var pkg in localPackages)
+            {
+                // Non-interactive import. Unity finishes it on the next editor update.
+                AssetDatabase.ImportPackage(pkg, false);
+            }
+            return prefabs;
+        }
+
+        /// <summary>
+        /// Copies the item to the local cache (extracting zips) and records the prefabs it holds on the item,
+        /// but leaves the import itself to the caller.
+        /// </summary>
+        public static List<PackagePrefab> Prepare(LibraryItem item, string innerPackage, out List<string> localPackages)
+        {
+            localPackages = new List<string>();
             try
             {
                 var local = CopyToCache(item);
@@ -42,6 +57,7 @@ namespace Miffin.AvatarAssembler
 
                 if (localPackages.Count == 0)
                 {
+                    if (Application.isBatchMode) return new List<PackagePrefab>();
                     EditorUtility.DisplayDialog("Avatar Assembler",
                         $"No .unitypackage was found inside {item.fileName}.\nExtract it by hand and drag the prefab into the recipe instead.",
                         "OK");
@@ -67,12 +83,6 @@ namespace Miffin.AvatarAssembler
                 }
 
                 EditorUtility.ClearProgressBar();
-                foreach (var pkg in localPackages)
-                {
-                    // Non-interactive import. Unity finishes it on the next editor update.
-                    AssetDatabase.ImportPackage(pkg, false);
-                }
-
                 item.prefabs = prefabs
                     .GroupBy(p => p.guid)
                     .Select(g => g.First())
