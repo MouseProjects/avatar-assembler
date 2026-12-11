@@ -1,0 +1,35 @@
+{
+    "name": "Miffin.AvatarAssembler.Meshia.Editor",
+    "rootNamespace": "Miffin.AvatarAssembler.Meshia",
+    "references": [
+        "Miffin.AvatarAssembler.Editor",
+        "Meshia.MeshSimplification.Runtime",
+        "Meshia.MeshSimplification.Ndmf.Runtime",
+        "nadena.dev.modular-avatar.core"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "AA_MESHIA",
+        "AA_MODULAR_AVATAR"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.ramtype0.meshia.mesh-simplification",
+            "expression": "3.0.0",
+            "define": "AA_MESHIA"
+        },
+        {
+            "name": "nadena.dev.modular-avatar",
+            "expression": "1.12.0",
+            "define": "AA_MODULAR_AVATAR"
+        }
+    ],
+    "noEngineReferences": false
+}

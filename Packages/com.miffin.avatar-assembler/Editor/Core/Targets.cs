@@ -57,13 +57,43 @@ namespace Miffin.AvatarAssembler
         bool Attach(UnityEngine.GameObject avatarRoot, UnityEngine.GameObject partInstance, RecipePart part, GenerateResult result);
     }
 
+    /// <summary>A recipe part as it was placed in the generated scene.</summary>
+    public class PlacedPart
+    {
+        public RecipePart part;
+        public UnityEngine.GameObject instance;
+    }
+
+    public class AssembleContext
+    {
+        public UnityEngine.GameObject root;
+        public AvatarRecipe recipe;
+        public IAvatarTarget target;
+        public List<PlacedPart> parts = new List<PlacedPart>();
+        public GenerateResult result;
+    }
+
+    /// <summary>
+    /// Runs after the base and all parts are placed, before the target's own checks: outfit menus,
+    /// optimiser components and so on. Lower Order runs first.
+    /// </summary>
+    public interface IAvatarPostProcessor
+    {
+        int Order { get; }
+        void Process(AssembleContext context);
+    }
+
     public static class TargetRegistry
     {
         private static List<IAvatarTarget> _targets;
         private static List<IPartAttacher> _attachers;
+        private static List<IAvatarPostProcessor> _postProcessors;
 
         public static IReadOnlyList<IAvatarTarget> Targets => _targets ?? (_targets = Create<IAvatarTarget>());
         public static IReadOnlyList<IPartAttacher> Attachers => _attachers ?? (_attachers = Create<IPartAttacher>());
+
+        public static IReadOnlyList<IAvatarPostProcessor> PostProcessors =>
+            _postProcessors ?? (_postProcessors = Create<IAvatarPostProcessor>().OrderBy(p => p.Order).ToList());
 
         public static IAvatarTarget Get(AvatarTargets target) => Targets.FirstOrDefault(t => t.Target == target);
 

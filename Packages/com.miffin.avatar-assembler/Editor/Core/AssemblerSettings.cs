@@ -57,6 +57,15 @@ namespace Miffin.AvatarAssembler
         [Tooltip("What the PC VRChat target does with materials whose shader is missing, or with all materials.")]
         public PcShaderMode pcShaderMode = PcShaderMode.PoiyomiForMissing;
 
+        [Tooltip("Build an Outfits menu: the base's own clothes and each outfit, one at a time, switched in game.")]
+        public bool outfitMenu = true;
+
+        [Tooltip("Add AAO Trace And Optimize to the avatar (needs AAO Avatar Optimizer in the project).")]
+        public bool autoOptimize = true;
+
+        [Tooltip("Reduce polygons at upload with Meshia to this many triangles on PC (0 = off). 70,000 is the PC Good limit.")]
+        public int pcTriangleTarget = 70000;
+
         public static string DataFolder
         {
             get
@@ -142,6 +151,9 @@ namespace Miffin.AvatarAssembler
             EditorGUILayout.LabelField("Output", EditorStyles.boldLabel);
             EditorGUILayout.PropertyField(_so.FindProperty("outputFolder"));
             EditorGUILayout.PropertyField(_so.FindProperty("pcShaderMode"), new GUIContent("PC shaders"));
+            EditorGUILayout.PropertyField(_so.FindProperty("outfitMenu"), new GUIContent("Outfit menu"));
+            EditorGUILayout.PropertyField(_so.FindProperty("autoOptimize"), new GUIContent("Optimise with AAO"));
+            EditorGUILayout.PropertyField(_so.FindProperty("pcTriangleTarget"), new GUIContent("PC triangle target"));
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Base bodies used for type guessing", EditorStyles.boldLabel);

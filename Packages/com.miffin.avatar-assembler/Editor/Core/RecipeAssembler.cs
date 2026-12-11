@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEditor;
@@ -11,7 +12,9 @@ namespace Miffin.AvatarAssembler
     /// <summary>Places the base and every part of a recipe into the active scene.</summary>
     public static class RecipeAssembler
     {
-        public static GameObject Assemble(AvatarRecipe recipe, GenerateResult result)
+        public static GameObject Assemble(AvatarRecipe recipe, GenerateResult result) => Assemble(recipe, result, null);
+
+        public static GameObject Assemble(AvatarRecipe recipe, GenerateResult result, List<PlacedPart> placed)
         {
             var basePrefab = recipe.data.basePart?.ResolvePrefab();
             if (basePrefab == null)
@@ -54,6 +57,7 @@ namespace Miffin.AvatarAssembler
                 instance.transform.localPosition = Vector3.zero;
                 instance.transform.localRotation = Quaternion.identity;
                 result.Add(CheckSeverity.Ok, $"Placed {part.kind}: {prefab.name}");
+                placed?.Add(new PlacedPart { part = part, instance = instance });
 
                 var handled = false;
                 foreach (var attacher in TargetRegistry.Attachers)
@@ -105,8 +109,23 @@ namespace Miffin.AvatarAssembler
             var scenePath = $"{folder}/{SafeName(recipe.AvatarName)}_{target.SceneSuffix}.unity";
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
-            var root = RecipeAssembler.Assemble(recipe, result);
+            var placed = new List<PlacedPart>();
+            var root = RecipeAssembler.Assemble(recipe, result, placed);
             if (root == null) return null;
+
+            var context = new AssembleContext { root = root, recipe = recipe, target = target, parts = placed, result = result };
+            foreach (var processor in TargetRegistry.PostProcessors)
+            {
+                try
+                {
+                    processor.Process(context);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                    result.Add(CheckSeverity.Error, $"{processor.GetType().Name} failed: {e.Message}");
+                }
+            }
 
             Selection.activeGameObject = root;
             SceneView.lastActiveSceneView?.FrameSelected();

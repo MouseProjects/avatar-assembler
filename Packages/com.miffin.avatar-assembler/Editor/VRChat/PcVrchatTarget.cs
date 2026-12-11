@@ -89,14 +89,19 @@ namespace Miffin.AvatarAssembler.VRChat
                 $"Before build: {triangles:N0} triangles, {skinned.Length} skinned meshes, {materialSlots} material slots, {physBones} PhysBones.");
 
             // PC "Poor" limits; above them the avatar ranks Very Poor.
-            if (triangles > 70000)
+            var reducer = root.GetComponentsInChildren<MonoBehaviour>(true)
+                .FirstOrDefault(m => m != null && m.GetType().Name == "MeshiaCascadingAvatarMeshSimplifier");
+            if (triangles > 70000 && reducer == null)
                 result.Add(CheckSeverity.Warning, "Over 70,000 triangles: Very Poor on PC.");
+            else if (triangles > 70000)
+                result.Add(CheckSeverity.Info, "Over 70,000 triangles in the scene; Meshia reduces them at upload.");
             if (skinned.Length > 16)
                 result.Add(CheckSeverity.Warning, "Over 16 skinned meshes: Very Poor on PC. AAO Avatar Optimizer can merge them.");
             if (materialSlots > 32)
                 result.Add(CheckSeverity.Warning, "Over 32 material slots: Very Poor on PC.");
             if (physBones > 32)
-                result.Add(CheckSeverity.Warning, "Over 32 PhysBone components: Very Poor on PC.");
+                result.Add(CheckSeverity.Warning,
+                    "Over 32 PhysBone components before upload: Very Poor on PC unless AAO can merge enough of them. Check the rank in the SDK Builder.");
 
             result.Add(CheckSeverity.Info,
                 "Next: open VRChat SDK > Show Control Panel > Builder, check the performance rank, then Build and Test or upload.");

@@ -1,0 +1,27 @@
+{
+    "name": "Miffin.AvatarAssembler.AvatarOptimizer.Editor",
+    "rootNamespace": "Miffin.AvatarAssembler.AvatarOptimizer",
+    "references": [
+        "Miffin.AvatarAssembler.Editor",
+        "com.anatawa12.avatar-optimizer.runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "AA_AAO"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.anatawa12.avatar-optimizer",
+            "expression": "1.7.0",
+            "define": "AA_AAO"
+        }
+    ],
+    "noEngineReferences": false
+}
