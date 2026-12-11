@@ -51,7 +51,8 @@ namespace Miffin.AvatarAssembler.VRChat
                 if (descriptor.lipSync == VRC.SDKBase.VRC_AvatarDescriptor.LipSyncStyle.Default)
                     result.Add(CheckSeverity.Info, "Lip sync is set to Default. Most Booth bases use Viseme Blend Shape.");
                 if (!descriptor.customExpressions || descriptor.expressionsMenu == null)
-                    result.Add(CheckSeverity.Info, "No custom expression menu. Outfit toggles from Modular Avatar still get added at upload.");
+                    result.Add(CheckSeverity.Info,
+                        "No custom expression menu on the base. That is fine; menus added with Modular Avatar are still merged at upload.");
             }
 
             var animator = root.GetComponent<Animator>();
@@ -68,6 +69,19 @@ namespace Miffin.AvatarAssembler.VRChat
             foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
                 if (mf.sharedMesh != null) triangles += CountTriangles(mf.sharedMesh);
             var materialSlots = renderers.Sum(r => r.sharedMaterials.Length);
+
+            // Booth packages ship materials for lilToon or Poiyomi but not the shader itself. Without it
+            // Unity shows them pink and the upload looks broken.
+            var brokenShaders = renderers.SelectMany(r => r.sharedMaterials)
+                .Where(m => m != null && (m.shader == null || m.shader.name == "Hidden/InternalErrorShader" || !m.shader.isSupported))
+                .Distinct().ToArray();
+            if (brokenShaders.Length > 0)
+            {
+                var names = string.Join(", ", brokenShaders.Take(5).Select(m => m.name));
+                result.Add(CheckSeverity.Warning,
+                    $"{brokenShaders.Length} material(s) have a missing shader and show pink ({names}{(brokenShaders.Length > 5 ? ", …" : "")}). " +
+                    "Add the shader the package needs (usually lilToon or Poiyomi) to this project in ALCOM, then generate again.");
+            }
             var physBones = root.GetComponentsInChildren<VRCPhysBone>(true).Length;
 
             result.Add(CheckSeverity.Info,

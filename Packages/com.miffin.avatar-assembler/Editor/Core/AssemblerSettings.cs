@@ -94,6 +94,8 @@ namespace Miffin.AvatarAssembler
                 new KnownBase("Airi", "愛莉"),
                 new KnownBase("Milltina", "ミルティナ"),
                 new KnownBase("Sophina", "ソフィナ"),
+                new KnownBase("Kaguya", "かぐや"),
+                new KnownBase("Chocolat", "ショコラ"),
             };
         }
     }
