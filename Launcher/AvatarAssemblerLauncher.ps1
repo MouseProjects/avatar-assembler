@@ -644,7 +644,12 @@ $timer.Add_Tick({
         $script:logSeen = $lines.Count
     }
     if ($script:worker -and $script:worker.HasExited) {
+        $script:worker.WaitForExit()
         $ok = $script:worker.ExitCode -eq 0
+        # Fallback: the worker prints "Done. Project:" as its last line when the build succeeded.
+        if (-not $ok -and $null -eq $script:worker.ExitCode -and (Test-Path $script:logFile)) {
+            $ok = [bool](Select-String -Path $script:logFile -SimpleMatch -Quiet -Pattern '] Done. Project:')
+        }
         $script:worker = $null
         $timer.Stop()
         $buildBtn.Enabled = $true
@@ -701,6 +706,8 @@ $buildBtn.Add_Click({
 
     $script:worker = Start-Process powershell.exe -ArgumentList $argsList -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $script:logFile -RedirectStandardError ($script:logFile + '.err')
+    # Touch the handle now: without it, a process started with -PassThru reports no exit code once it ends.
+    $null = $script:worker.Handle
     $buildBtn.Enabled = $false
     $openBtn.Enabled = $false
     $timer.Start()
