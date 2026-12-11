@@ -3,15 +3,12 @@
   "displayName": "Avatar Assembler",
   "version": "0.1.0",
   "unity": "2022.3",
-  "description": "Assemble Booth avatar bases, outfits and accessories into finished avatars, with a separate scene per target platform.",
+  "description": "Assemble Booth avatar bases, outfits and accessories into finished avatars. ChilloutVR branch: shares the Core with the VRChat branch; the ChilloutVR target arrives in milestone 4.",
   "author": {
     "name": "Miffin"
   },
   "license": "UNLICENSED",
-  "vpmDependencies": {
-    "com.vrchat.avatars": ">=3.7.0",
-    "nadena.dev.modular-avatar": ">=1.12.0"
-  },
+  "vpmDependencies": {},
   "legacyFolders": {},
   "legacyFiles": {}
 }

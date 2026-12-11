@@ -1,4 +1,9 @@
-# Avatar Assembler (com.miffin.avatar-assembler)
+# Avatar Assembler (com.miffin.avatar-assembler), ChilloutVR branch
+
+This branch is for the ChilloutVR Unity project. It has the same SDK-free Core as the `vrchat`
+branch, without the VRChat assembly. Use **Import recipe file** to load a recipe exported from the
+VRChat project; prefab GUIDs from Booth packages are the same in both projects. The ChilloutVR
+target (CVR Avatar component, visemes, eyes) is milestone 4.
 
 Unity editor tool that turns Booth packages into finished avatars.
 
@@ -29,7 +34,6 @@ machine uses the same library and the same type corrections.
 | --- | --- |
 | `Miffin.AvatarAssembler.Editor` (Core) | Always. No SDK dependencies. |
 | `Miffin.AvatarAssembler.ModularAvatar.Editor` | Modular Avatar 1.12+ is installed |
-| `Miffin.AvatarAssembler.VRChat.Editor` | VRChat Avatars SDK 3.7+ is installed |
 
 New targets implement `IAvatarTarget`; new ways of attaching parts implement `IPartAttacher`.
 Both are discovered automatically.
