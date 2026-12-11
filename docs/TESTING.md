@@ -1,0 +1,42 @@
+# Testing milestone 1 in Unity
+
+I can't run Unity from where the code was written. It was compiled against Unity editor
+reference assemblies with stand-ins for the VRChat SDK and Modular Avatar, so it builds, but
+nothing below has been clicked through in a real editor yet.
+
+## 1. Set up a test project
+
+1. In ALCOM, create a new **VRChat Avatars** project (Unity 2022.3.22f1).
+2. Add **Modular Avatar** to it from ALCOM (and optionally AAO Avatar Optimizer).
+3. Clone this repo, check out the `vrchat` branch, and copy the folder
+   `Packages/com.miffin.avatar-assembler` into the project's `Packages` folder.
+   (Or, in ALCOM, add that folder as a user package and add it to the project.)
+4. Open the project. The Console should have **no red errors** mentioning `Miffin.AvatarAssembler`.
+
+## 2. Settings and library scan
+
+1. Open **Edit > Preferences > Avatar Assembler**. The library root should read
+   `\\192.168.50.240\vrchat`. Change it with Browse, then change it back.
+2. Open **Tools > Avatar Assembler > Open Assembler** and press **Scan library**.
+   A progress bar should show; afterwards the left list shows your packages.
+3. Check the guesses. Change the type of one item with its dropdown, scan again, and confirm
+   your change stuck.
+
+## 3. Recipe and PC VRChat scene
+
+1. Press **New** on the right and save a recipe, e.g. `Assets/Avatars/Test/Test.asset`.
+2. Select a base (for example a Manuka package) in the list and press **Use as base**,
+   then **Import** on the base row. Pick the base's VRChat prefab in the Prefab field if the
+   suggested one is wrong.
+3. Select an outfit made for that base, press **Add to recipe**, then **Import**.
+4. Leave **PC VRChat** ticked and press **Generate**.
+5. Expected: a new scene `Assets/Avatars/Test/Test_PC_VRC.unity` opens with the avatar,
+   the outfit has a **MA Merge Armature** component, and the window lists a checklist
+   (descriptor found, triangle and material counts, next steps).
+6. Open **VRChat SDK > Show Control Panel > Builder** and try **Build & Test**.
+
+## What to send back
+
+- Any red Console errors (copy the first one in full).
+- Packages whose type or base was guessed wrong, with their file names, so the rules improve.
+- Whether the suggested prefab was the right one.

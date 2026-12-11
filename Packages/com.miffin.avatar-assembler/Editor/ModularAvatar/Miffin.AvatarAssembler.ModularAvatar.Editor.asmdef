@@ -1,0 +1,28 @@
+{
+    "name": "Miffin.AvatarAssembler.ModularAvatar.Editor",
+    "rootNamespace": "Miffin.AvatarAssembler.ModularAvatar",
+    "references": [
+        "Miffin.AvatarAssembler.Editor",
+        "nadena.dev.modular-avatar.core",
+        "nadena.dev.modular-avatar.core.editor"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "AA_MODULAR_AVATAR"
+    ],
+    "versionDefines": [
+        {
+            "name": "nadena.dev.modular-avatar",
+            "expression": "1.12.0",
+            "define": "AA_MODULAR_AVATAR"
+        }
+    ],
+    "noEngineReferences": false
+}

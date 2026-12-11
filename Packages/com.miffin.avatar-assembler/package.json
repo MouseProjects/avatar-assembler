@@ -1,0 +1,17 @@
+{
+  "name": "com.miffin.avatar-assembler",
+  "displayName": "Avatar Assembler",
+  "version": "0.1.0",
+  "unity": "2022.3",
+  "description": "Assemble Booth avatar bases, outfits and accessories into finished avatars, with a separate scene per target platform.",
+  "author": {
+    "name": "Miffin"
+  },
+  "license": "UNLICENSED",
+  "vpmDependencies": {
+    "com.vrchat.avatars": ">=3.7.0",
+    "nadena.dev.modular-avatar": ">=1.12.0"
+  },
+  "legacyFolders": {},
+  "legacyFiles": {}
+}

@@ -1,0 +1,166 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+
+namespace Miffin.AvatarAssembler
+{
+    /// <summary>Walks the library root (local folder or network share) and indexes packages.</summary>
+    public static class LibraryScanner
+    {
+        private static readonly string[] Extensions = { ".unitypackage", ".zip" };
+
+        /// <summary>Scans the configured library root. Returns null if cancelled or the root is unreachable.</summary>
+        public static LibraryIndex Scan()
+        {
+            var settings = AssemblerSettings.instance;
+            var root = settings.libraryRoot;
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            {
+                EditorUtility.DisplayDialog("Avatar Assembler",
+                    "The library root can't be reached:\n" + root +
+                    "\n\nCheck the path in Preferences > Avatar Assembler and that the network share is online.", "OK");
+                return null;
+            }
+
+            var previous = LibraryIndex.Instance;
+            var index = new LibraryIndex { libraryRoot = root, scannedAtUtcTicks = DateTime.UtcNow.Ticks };
+            var files = new List<string>();
+
+            try
+            {
+                CollectFiles(root, files);
+                for (var i = 0; i < files.Count; i++)
+                {
+                    var full = files[i];
+                    var rel = ToRelative(root, full);
+                    if (EditorUtility.DisplayCancelableProgressBar("Scanning asset library",
+                            rel, files.Count == 0 ? 1f : (float)i / files.Count))
+                    {
+                        return null;
+                    }
+
+                    var item = BuildItem(root, full, rel, previous.Find(rel), settings);
+                    if (item != null) index.items.Add(item);
+                }
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+
+            index.items = index.items.OrderBy(i => i.relativePath, StringComparer.OrdinalIgnoreCase).ToList();
+            LibraryIndex.Replace(index);
+            Debug.Log($"[Avatar Assembler] Scanned {index.items.Count} packages in {root}");
+            return index;
+        }
+
+        private static void CollectFiles(string root, List<string> output)
+        {
+            var pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.Count > 0)
+            {
+                var dir = pending.Pop();
+                EditorUtility.DisplayProgressBar("Scanning asset library", "Listing " + dir, 0f);
+                try
+                {
+                    foreach (var sub in Directory.GetDirectories(dir))
+                    {
+                        var name = Path.GetFileName(sub);
+                        if (name.StartsWith(".") || name.StartsWith("$")) continue;
+                        pending.Push(sub);
+                    }
+                    foreach (var file in Directory.GetFiles(dir))
+                    {
+                        var ext = Path.GetExtension(file);
+                        if (Extensions.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase)))
+                            output.Add(file);
+                    }
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"[Avatar Assembler] Skipped folder {dir}: {e.Message}");
+                }
+            }
+        }
+
+        private static LibraryItem BuildItem(string root, string full, string rel, LibraryItem old, AssemblerSettings settings)
+        {
+            FileInfo info;
+            try { info = new FileInfo(full); }
+            catch (Exception) { return null; }
+
+            var item = new LibraryItem
+            {
+                relativePath = rel,
+                fileName = info.Name,
+                extension = info.Extension.ToLowerInvariant(),
+                sizeBytes = info.Length,
+                lastWriteUtcTicks = info.LastWriteTimeUtc.Ticks,
+            };
+
+            var guess = AssetClassifier.Classify(rel, settings.knownBases);
+            item.kind = guess.kind;
+            item.bases = guess.bases;
+
+            var unchanged = old != null && old.sizeBytes == item.sizeBytes && old.lastWriteUtcTicks == item.lastWriteUtcTicks;
+            if (old != null)
+            {
+                if (old.kindSetByUser) { item.kind = old.kind; item.kindSetByUser = true; }
+                if (old.basesSetByUser) { item.bases = new List<string>(old.bases); item.basesSetByUser = true; }
+                item.note = old.note;
+                if (unchanged)
+                {
+                    item.prefabs = old.prefabs ?? new List<PackagePrefab>();
+                    item.innerPackages = old.innerPackages ?? new List<string>();
+                }
+            }
+
+            if (item.IsZip && settings.scanInsideZips && !(unchanged && item.innerPackages.Count > 0))
+                item.innerPackages = ListZipPackages(full);
+
+            return item;
+        }
+
+        /// <summary>Reads only the zip's central directory, so this is cheap even over the network.</summary>
+        public static List<string> ListZipPackages(string zipPath)
+        {
+            var result = new List<string>();
+            try
+            {
+                using (var stream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                {
+                    foreach (var entry in zip.Entries)
+                    {
+                        if (entry.FullName.EndsWith(".unitypackage", StringComparison.OrdinalIgnoreCase))
+                            result.Add(entry.FullName);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[Avatar Assembler] Could not read zip {zipPath}: {e.Message}");
+            }
+            return result;
+        }
+
+        public static string ToRelative(string root, string full)
+        {
+            var r = Path.GetFullPath(root).TrimEnd('\\', '/');
+            var f = Path.GetFullPath(full);
+            var rel = f.StartsWith(r, StringComparison.OrdinalIgnoreCase) ? f.Substring(r.Length) : f;
+            return rel.Replace('\\', '/').TrimStart('/');
+        }
+
+        public static string ToAbsolute(string relativePath)
+        {
+            var root = AssemblerSettings.instance.libraryRoot;
+            return Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        }
+    }
+}
