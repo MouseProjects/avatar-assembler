@@ -32,7 +32,7 @@ namespace Miffin.AvatarAssembler
 
             try
             {
-                CollectFiles(root, files);
+                if (!CollectFiles(root, files)) return null;
                 for (var i = 0; i < files.Count; i++)
                 {
                     var full = files[i];
@@ -58,20 +58,41 @@ namespace Miffin.AvatarAssembler
             return index;
         }
 
-        private static void CollectFiles(string root, List<string> output)
+        // Folders that never hold library packages but can hold tens of thousands of files
+        // (Unity's Library cache, build output, version control).
+        private static readonly HashSet<string> SkippedFolderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Library", "Temp", "Logs", "obj", "Build", "Builds", "UserSettings", "PackageCache",
+            "node_modules", "__MACOSX", "Cache-WindowsPlayer",
+        };
+
+        /// <summary>True for a Unity project folder (has Assets and ProjectSettings). Those are skipped whole.</summary>
+        private static bool IsUnityProject(string dir)
+        {
+            return Directory.Exists(Path.Combine(dir, "ProjectSettings")) && Directory.Exists(Path.Combine(dir, "Assets"));
+        }
+
+        /// <summary>Returns false if the user cancelled.</summary>
+        private static bool CollectFiles(string root, List<string> output)
         {
             var pending = new Stack<string>();
             pending.Push(root);
+            var visited = 0;
             while (pending.Count > 0)
             {
                 var dir = pending.Pop();
-                EditorUtility.DisplayProgressBar("Scanning asset library", "Listing " + dir, 0f);
+                visited++;
+                if (EditorUtility.DisplayCancelableProgressBar("Scanning asset library",
+                        $"Listing folders ({visited} done, {output.Count} packages found): {ToRelative(root, dir)}", 0f))
+                    return false;
                 try
                 {
                     foreach (var sub in Directory.GetDirectories(dir))
                     {
                         var name = Path.GetFileName(sub);
                         if (name.StartsWith(".") || name.StartsWith("$")) continue;
+                        if (SkippedFolderNames.Contains(name)) continue;
+                        if (IsUnityProject(sub)) continue;
                         pending.Push(sub);
                     }
                     foreach (var file in Directory.GetFiles(dir))
@@ -86,6 +107,7 @@ namespace Miffin.AvatarAssembler
                     Debug.LogWarning($"[Avatar Assembler] Skipped folder {dir}: {e.Message}");
                 }
             }
+            return true;
         }
 
         private static LibraryItem BuildItem(string root, string full, string rel, LibraryItem old, AssemblerSettings settings)
