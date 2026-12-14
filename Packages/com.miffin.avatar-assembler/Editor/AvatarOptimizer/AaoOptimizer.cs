@@ -1,4 +1,5 @@
-﻿using System.Linq;
+using System;
+using System.Linq;
 using Anatawa12.AvatarOptimizer;
 using UnityEditor;
 using UnityEngine;
@@ -29,6 +30,19 @@ namespace Miffin.AvatarAssembler.AvatarOptimizer
             var sources = ctx.root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
                 .Where(r => r.sharedMesh != null && r.gameObject.activeInHierarchy && r.enabled && !IsEditorOnly(r.transform))
                 .ToList();
+            // A single-outfit rank wears one look: skinned meshes that start hidden (props and extras on
+            // toggles) can't join the merge, so when they would push the rank over its skinned mesh limit they
+            // are left out of this scene (tagged EditorOnly; their toggles do nothing here).
+            if (rank.singleOutfit)
+            {
+                var hidden = ctx.root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                    .Where(r => r.sharedMesh != null && !sources.Contains(r) && !IsEditorOnly(r.transform)).ToList();
+                if (hidden.Count > 0 && Math.Min(sources.Count, 1) + hidden.Count > rank.skinnedMeshes)
+                {
+                    foreach (var r in hidden) r.gameObject.tag = "EditorOnly";
+                    ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: {hidden.Count} hidden mesh(es) on toggles left out of this scene to stay within {rank.skinnedMeshes} skinned mesh(es).");
+                }
+            }
             if (sources.Count < 2) return;
 
             var holder = new GameObject("Merged Mesh");

@@ -396,6 +396,8 @@ namespace Miffin.AvatarAssembler
                                 Log($"{rank.name} {c.severity}: {c.message}");
                             var errors = result.checks.Where(c => c.severity == CheckSeverity.Error).ToList();
 
+                            if (!rank.Unlimited && !string.IsNullOrEmpty(result.scenePath) && errors.Count == 0)
+                                BakeScene(recipe.AvatarName, result.scenePath, rank.name);
                             var measured = Measure(recipe.AvatarName);
                             var label = RankContext.SceneTag == null ? rank.name : $"{RankContext.SceneTag} / {rank.name}";
                             var line = $"{label,-10} {result.scenePath}  ->  measured {measured?.overall ?? "not measured"}";
@@ -526,6 +528,36 @@ namespace Miffin.AvatarAssembler
                 }
             }
             return (meshes, slots);
+        }
+
+        /// <summary>
+        /// Ranked scenes hold the finished avatar: the upload build (merged meshes and bones, atlases, reduced
+        /// triangles) is run once and its result replaces the scene's avatar, so the VRChat SDK panel shows the
+        /// real rank. The generated meshes and animators go in a Baked folder next to the scene. The imported
+        /// avatar files are not touched; the Full scene stays editable.
+        /// </summary>
+        private static void BakeScene(string avatarName, string scenePath, string rankName)
+        {
+            var measurer = TargetRegistry.Measurer;
+            if (measurer == null) return;
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            var root = scene.GetRootGameObjects().FirstOrDefault(g => g.name == avatarName);
+            if (root == null) return;
+            var folder = $"{Path.GetDirectoryName(scenePath).Replace('\\', '/')}/Baked_{Path.GetFileNameWithoutExtension(scenePath)}";
+            AssetDatabase.DeleteAsset(folder);
+            try
+            {
+                var baked = measurer.Bake(root, folder);
+                UnityEngine.Object.DestroyImmediate(root);
+                EditorSceneManager.MarkSceneDirty(scene);
+                EditorSceneManager.SaveScene(scene);
+                Log($"{rankName}: baked the finished avatar into the scene (assets in {folder}).");
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                Log($"{rankName}: could not bake the scene ({e.Message}); it still optimises at upload.");
+            }
         }
 
         private static RankMeasurement Measure(string avatarName)

@@ -122,5 +122,11 @@ namespace Miffin.AvatarAssembler
     public interface IRankMeasurer
     {
         RankMeasurement Measure(GameObject avatarRoot, bool mobile);
+
+        /// <summary>
+        /// Runs the upload build (Modular Avatar, AAO, Meshia) on a copy of the avatar and keeps the result, with
+        /// its generated meshes and animators saved in <paramref name="assetFolder"/>. Returns the baked copy.
+        /// </summary>
+        GameObject Bake(GameObject avatarRoot, string assetFolder);
     }
 }

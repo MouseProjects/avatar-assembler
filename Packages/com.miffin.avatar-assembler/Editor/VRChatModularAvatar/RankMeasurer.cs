@@ -1,5 +1,6 @@
 using System;
 using nadena.dev.ndmf;
+using UnityEditor;
 using UnityEngine;
 using VRC.SDKBase.Validation.Performance;
 using VRC.SDKBase.Validation.Performance.Stats;
@@ -68,6 +69,33 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 try { AvatarProcessor.CleanTemporaryAssets(); } catch (Exception) { /* nothing to clean */ }
             }
             return result;
+        }
+
+        public GameObject Bake(GameObject avatarRoot, string assetFolder)
+        {
+            // NDMF saves a manual bake under Assets/ZZZ_GeneratedAssets/<name>(Clone). A unique name keeps each
+            // scene's bake apart; the folder is then moved next to the scene (GUIDs stay, so the scene's links hold).
+            var originalName = avatarRoot.name;
+            var tag = "__mouseembler_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            avatarRoot.name = originalName + tag;
+            GameObject baked;
+            try { baked = AvatarProcessor.ManualProcessAvatar(avatarRoot); }
+            finally { avatarRoot.name = originalName; }
+            baked.name = originalName;
+            baked.transform.SetPositionAndRotation(avatarRoot.transform.position, avatarRoot.transform.rotation);
+
+            AssetDatabase.SaveAssets();
+            var generated = $"Assets/ZZZ_GeneratedAssets/{originalName}{tag}(Clone)";
+            if (AssetDatabase.IsValidFolder(generated))
+            {
+                var parent = System.IO.Path.GetDirectoryName(assetFolder).Replace('\\', '/');
+                if (!AssetDatabase.IsValidFolder(parent)) throw new Exception("Folder missing: " + parent);
+                var error = AssetDatabase.MoveAsset(generated, assetFolder);
+                if (!string.IsNullOrEmpty(error)) throw new Exception(error);
+                if (AssetDatabase.FindAssets("", new[] { "Assets/ZZZ_GeneratedAssets" }).Length == 0)
+                    AssetDatabase.DeleteAsset("Assets/ZZZ_GeneratedAssets");
+            }
+            return baked;
         }
 
         private static string Label(AvatarPerformanceCategory c)

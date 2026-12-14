@@ -68,17 +68,28 @@ namespace Miffin.AvatarAssembler.VRChat
             if (need <= 0) return;
             need += Margin;
 
-            var protectedSet = new HashSet<Transform>(joined) { root, armature };
+            // hard: never merged (tracking, Modular Avatar joins, components that must stay).
+            // soft: kept unless the rank can't be reached otherwise (PhysBones and constraints are then removed
+            // in this scene only).
+            var hard = new HashSet<Transform>(joined) { root, armature };
             foreach (HumanBodyBones hb in Enum.GetValues(typeof(HumanBodyBones)))
             {
                 if (hb == HumanBodyBones.LastBone) continue;
                 var t = animator.GetBoneTransform(hb);
-                if (t != null) protectedSet.Add(t);
+                if (t != null) hard.Add(t);
+            }
+            var soft = new HashSet<Transform>();
+            var droppers = new Dictionary<Transform, HashSet<Component>>();
+            void Drop(Transform t, Component c)
+            {
+                soft.Add(t);
+                if (!droppers.TryGetValue(t, out var set)) droppers[t] = set = new HashSet<Component>();
+                set.Add(c);
             }
             foreach (var pb in ctx.root.GetComponentsInChildren<VRCPhysBone>(true))
             {
                 var start = pb.rootTransform != null ? pb.rootTransform : pb.transform;
-                foreach (var t in start.GetComponentsInChildren<Transform>(true)) protectedSet.Add(t);
+                foreach (var t in start.GetComponentsInChildren<Transform>(true)) Drop(t, pb);
             }
 
             var animatedNames = new HashSet<string>();
@@ -87,8 +98,11 @@ namespace Miffin.AvatarAssembler.VRChat
             {
                 if (c == null) continue;
                 if (c is Transform) continue;
-                if (!(c is SkinnedMeshRenderer) && !(c is Animator && c.gameObject == ctx.root))
-                    protectedSet.Add(c.transform);
+                // PhysBones and colliders can always go; a constraint can go unless it drives a bone that must stay.
+                var droppable = IsPhysBone(c) || (IsConstraint(c) && !hard.Contains(c.transform));
+                if (c is SkinnedMeshRenderer || (c is Animator && c.gameObject == ctx.root)) { }
+                else if (droppable) Drop(c.transform, c);
+                else hard.Add(c.transform);
                 if (c is SkinnedMeshRenderer) continue;
                 var so = new SerializedObject(c);
                 var it = so.GetIterator();
@@ -96,8 +110,12 @@ namespace Miffin.AvatarAssembler.VRChat
                 {
                     if (it.propertyType != SerializedPropertyType.ObjectReference) continue;
                     var o = it.objectReferenceValue;
-                    if (o is Transform rt) protectedSet.Add(rt);
-                    else if (o is GameObject go) protectedSet.Add(go.transform);
+                    var rt = o is Transform tr ? tr : o is GameObject go ? go.transform : null;
+                    if (rt != null)
+                    {
+                        if (droppable) Drop(rt, c);
+                        else hard.Add(rt);
+                    }
                     else if (o is RuntimeAnimatorController rac) controllers.Add(rac);
                 }
             }
@@ -117,25 +135,46 @@ namespace Miffin.AvatarAssembler.VRChat
                     }
                 }
 
-            // Pass 1: bones nothing moves on their own (no PhysBone, no animation). They never move relative to
-            // their parent, so merging them changes nothing you can see. All of them go.
-            var blocked = Blocked(root, t => protectedSet.Contains(t) || animatedNames.Contains(t.name) || posedNames.Contains(t.name));
+            bool Hard(Transform t) => hard.Contains(t) || animatedNames.Contains(t.name);
+
+            // Pass 1: bones nothing moves on their own (no PhysBone, no animation, no constraint). They never move
+            // relative to their parent, so merging them changes nothing you can see. All of them go.
+            var blocked = Blocked(root, t => Hard(t) || soft.Contains(t) || posedNames.Contains(t.name));
             var picked = used.Where(t => t != null && !blocked.Contains(t) && t.IsChildOf(root)).ToList();
             var remaining = used.Count - picked.Count;
 
             // Pass 2: still over the limit, so drop animation poses on bones (tail and ear poses in expressions,
-            // for example), furthest from the root first. Humanoid, PhysBone and toggled bones stay.
+            // for example), furthest from the root first.
             var posed = 0;
             if (remaining > b.bones)
             {
-                var blockedHard = Blocked(root, t => protectedSet.Contains(t) || animatedNames.Contains(t.name));
-                var extra = used.Where(t => t != null && !blockedHard.Contains(t) && t.IsChildOf(root) && !picked.Contains(t))
+                var blocked2 = Blocked(root, t => Hard(t) || soft.Contains(t));
+                var extra = used.Where(t => t != null && !blocked2.Contains(t) && t.IsChildOf(root) && !picked.Contains(t))
                     .OrderByDescending(Depth).ThenBy(t => t.name)
                     .Take(remaining - b.bones + Margin).ToList();
                 posed = extra.Count;
                 picked.AddRange(extra);
                 remaining -= extra.Count;
             }
+
+            // Pass 3: still over, so bones moved by PhysBones or constraints go too, tips first. The PhysBones and
+            // constraints on them are removed in this scene only; those parts stop swaying or following.
+            var dropped = new HashSet<Component>();
+            var moved = 0;
+            if (remaining > b.bones)
+            {
+                var blocked3 = Blocked(root, Hard);
+                var extra = used.Where(t => t != null && !blocked3.Contains(t) && t.IsChildOf(root) && !picked.Contains(t))
+                    .OrderByDescending(Depth).ThenBy(t => t.name)
+                    .Take(remaining - b.bones + Margin).ToList();
+                foreach (var t in extra)
+                    if (droppers.TryGetValue(t, out var set)) dropped.UnionWith(set);
+                moved = extra.Count;
+                picked.AddRange(extra);
+                remaining -= extra.Count;
+            }
+            var physBones = dropped.Count(IsPhysBone);
+            foreach (var c in dropped) RemoveComponent(c);
 
             foreach (var t in picked)
             {
@@ -149,7 +188,24 @@ namespace Miffin.AvatarAssembler.VRChat
                 $"{b.name} bone budget: {picked.Count} bone(s) merged into their parents at upload, weights moved with them " +
                 $"({used.Count} -> about {remaining}, limit {b.bones}). Humanoid and tracking bones kept." +
                 (posed > 0 ? $" {posed} of them were posed by animations (for example tails in expressions); those poses are dropped in this scene only." : "") +
-                (remaining > b.bones ? " The rest are humanoid, PhysBone or toggled bones, which are kept so tracking and toggles still work." : ""));
+                (moved > 0 ? $" {moved} were moved by PhysBones or constraints; {physBones} PhysBone part(s) and {dropped.Count - physBones} constraint(s) removed in this scene only." : "") +
+                (remaining > b.bones ? " The rest are humanoid bones, bones Modular Avatar joins, or bones toggles hide and show, which are kept so tracking and toggles still work." : ""));
+        }
+
+        private static bool IsPhysBone(Component c) => c.GetType().Name.Contains("PhysBone");
+        private static bool IsConstraint(Component c) => c.GetType().Name.Contains("Constraint");
+
+        private static void RemoveComponent(Component c)
+        {
+            if (c == null) return;
+            try { UnityEngine.Object.DestroyImmediate(c); }
+            catch (Exception)
+            {
+                // Unity refuses to remove some components inside a prefab instance; unpack the scene copy and retry.
+                var outer = PrefabUtility.GetOutermostPrefabInstanceRoot(c.gameObject);
+                if (outer != null) PrefabUtility.UnpackPrefabInstance(outer, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                UnityEngine.Object.DestroyImmediate(c);
+            }
         }
 
         private static bool IsPose(string property) =>

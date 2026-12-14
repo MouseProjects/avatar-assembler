@@ -3,6 +3,22 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.4.0] - 2026-12-14
+
+### Changed
+- **Ranked scenes now hold the finished avatar.** The VRChat SDK panel rates the scene as it is, before the upload
+  build runs, so it showed Very Poor even when the upload would rate Excellent. Excellent, Good, Medium and Poor
+  scenes now run the upload build once (Modular Avatar, AAO, Meshia) and keep the result, with its meshes and
+  animators in a `Baked_<scene>` folder next to the scene. The SDK panel now shows the real rank. The Full scene
+  is not baked and stays editable.
+- **Ranks drop whatever it takes.** A third bone pass merges bones moved by PhysBones or constraints (tips first)
+  when a scene is still over the limit, removing those PhysBones and constraints in that scene only. Single-outfit
+  ranks leave out hidden toggle meshes when they would go over the skinned mesh limit.
+- Kaguya now measures Excellent in the Excellent scene and Good in the Good scene, as the SDK sees them.
+
+### Checked
+- Every change is made on the scene's own copy of the avatar or written as new files in that rank's folders. A
+  file-by-file comparison of all 5,324 imported files before and after a full rebuild found none changed.
 ## [1.3.2] - 2026-12-11
 
 ### Changed
