@@ -91,6 +91,7 @@ function Get-AppSettings {
         assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
         packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'; textureLimits = $true
+        ranks = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -441,7 +442,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
     [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
-    [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true) {
+    [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true, [string[]]$ranks = @()) {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
@@ -524,8 +525,8 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     $config = [ordered]@{
         assetsFolder = $assets
         shaderPaths  = @($shaders | Where-Object { $_ -and $_.Trim() })
-        ranks        = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
-        openRank     = 'Good'
+        ranks        = @($(if (@($ranks).Count) { $ranks } else { 'Excellent', 'Good', 'Medium', 'Poor', 'Full' }))
+        openRank     = $(if (-not @($ranks).Count -or $ranks -contains 'Good') { 'Good' } else { @($ranks)[0] })
         rankOutfit   = $rankOutfit
         faceTracking = $faceTracking
         allOutfits   = $allOutfits

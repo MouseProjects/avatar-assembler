@@ -34,7 +34,9 @@ param(
     # When the project already has another shader: remove it and convert every material to the new one.
     [switch]$ReplaceShader,
     # Keep texture sizes as they are (by default main textures are capped at 1024 and the rest at 256).
-    [switch]$NoTextureLimits
+    [switch]$NoTextureLimits,
+    # Which scenes to build, comma separated (Excellent,Good,Medium,Poor,Full). Empty means all.
+    [string]$Ranks = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,7 +63,7 @@ if ($Run) {
     $s = Get-AppSettings
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
-        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent)
+        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent) @(if ($Ranks) { $Ranks -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
     } catch {
@@ -99,19 +101,23 @@ function Get-Palette {
         'light' { $false }
         default { try { (Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop) -eq 0 } catch { $false } }
     }
-    $accent = [System.Drawing.Color]::FromArgb(124, 92, 196)   # mouse purple, used when Windows has no accent colour
-    try {
-        $a = [int64](Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -ErrorAction Stop) -band 0xFFFFFFFF
-        $accent = [System.Drawing.Color]::FromArgb([int]($a -band 0xFF), [int](($a -shr 8) -band 0xFF), [int](($a -shr 16) -band 0xFF))
-    } catch { }
+    # The icon's colours: a darker purple as the main colour, yellow highlights (from the hair shine),
+    # and the hair's lavender around the picture.
+    $purple = [System.Drawing.Color]::FromArgb(74, 44, 122)
+    $yellow = [System.Drawing.Color]::FromArgb(242, 205, 96)
+    $lavender = [System.Drawing.Color]::FromArgb(185, 156, 228)
     if ($dark) {
-        return @{ Dark = $true; Back = [System.Drawing.Color]::FromArgb(24, 24, 27); Card = [System.Drawing.Color]::FromArgb(36, 36, 40)
-                  Field = [System.Drawing.Color]::FromArgb(48, 48, 54); Border = [System.Drawing.Color]::FromArgb(64, 64, 72)
-                  Text = [System.Drawing.Color]::FromArgb(240, 240, 244); Muted = [System.Drawing.Color]::FromArgb(160, 160, 170); Accent = $accent }
+        return @{ Dark = $true; Back = [System.Drawing.Color]::FromArgb(22, 16, 32); Card = [System.Drawing.Color]::FromArgb(36, 27, 52)
+                  Field = [System.Drawing.Color]::FromArgb(50, 38, 72); Border = [System.Drawing.Color]::FromArgb(82, 64, 114)
+                  Text = [System.Drawing.Color]::FromArgb(244, 240, 250); Muted = [System.Drawing.Color]::FromArgb(178, 164, 200)
+                  Accent = $purple; Highlight = $yellow; Lavender = $lavender; Header = [System.Drawing.Color]::FromArgb(56, 32, 96)
+                  Title = $lavender }
     }
-    return @{ Dark = $false; Back = [System.Drawing.Color]::FromArgb(243, 243, 246); Card = [System.Drawing.Color]::White
-              Field = [System.Drawing.Color]::FromArgb(250, 250, 252); Border = [System.Drawing.Color]::FromArgb(218, 218, 224)
-              Text = [System.Drawing.Color]::FromArgb(28, 28, 32); Muted = [System.Drawing.Color]::FromArgb(100, 100, 110); Accent = $accent }
+    return @{ Dark = $false; Back = [System.Drawing.Color]::FromArgb(244, 240, 250); Card = [System.Drawing.Color]::White
+              Field = [System.Drawing.Color]::FromArgb(250, 248, 253); Border = [System.Drawing.Color]::FromArgb(214, 204, 232)
+              Text = [System.Drawing.Color]::FromArgb(32, 22, 48); Muted = [System.Drawing.Color]::FromArgb(104, 92, 124)
+              Accent = $purple; Highlight = $yellow; Lavender = $lavender; Header = $purple
+              Title = $purple }
 }
 
 function Set-ControlTheme($c, $t) {
@@ -120,13 +126,20 @@ function Set-ControlTheme($c, $t) {
         '^Form$' { $c.BackColor = $t.Back; $c.ForeColor = $t.Text }
         '^Panel$' {
             if ($tag -eq 'card') { $c.BackColor = $t.Card }
-            elseif ($tag -eq 'header') { $c.BackColor = $t.Card }
+            elseif ($tag -eq 'header') { $c.BackColor = $t.Header }
+            elseif ($tag -eq 'strip' -or $tag -eq 'rule') { $c.BackColor = $t.Highlight }
             else { $c.BackColor = $c.Parent.BackColor }
         }
         '^Label$' {
             $c.BackColor = [System.Drawing.Color]::Transparent
-            $c.ForeColor = if ($tag -eq 'muted') { $t.Muted } elseif ($tag -eq 'accent') { $t.Accent } else { $t.Text }
+            if ($c.Parent -and [string]$c.Parent.Tag -eq 'header') {
+                # On the purple header: white title, lavender subtitle.
+                $c.ForeColor = if ($tag -eq 'muted') { [System.Drawing.Color]::FromArgb(222, 208, 244) } else { [System.Drawing.Color]::White }
+            }
+            elseif ($tag -eq 'cardtitle') { $c.ForeColor = $t.Title }
+            else { $c.ForeColor = if ($tag -eq 'muted') { $t.Muted } elseif ($tag -eq 'accent') { $t.Accent } else { $t.Text } }
         }
+        '^PictureBox$' { if ($c.Parent -and [string]$c.Parent.Tag -eq 'header') { $c.BackColor = $t.Lavender } }
         '^(CheckBox|RadioButton)$' { $c.ForeColor = $t.Text; $c.BackColor = [System.Drawing.Color]::Transparent }
         '^(TextBox|ComboBox|CheckedListBox|ListBox)$' {
             $c.BackColor = $t.Field; $c.ForeColor = $t.Text
@@ -137,7 +150,10 @@ function Set-ControlTheme($c, $t) {
             if ($tag -eq 'lock') { return }   # the padlock keeps its red / green
             $c.FlatStyle = 'Flat'; $c.FlatAppearance.BorderSize = 1
             if ($tag -eq 'primary') {
-                $c.BackColor = $t.Accent; $c.ForeColor = [System.Drawing.Color]::White; $c.FlatAppearance.BorderColor = $t.Accent
+                $c.BackColor = $t.Accent; $c.ForeColor = [System.Drawing.Color]::White; $c.FlatAppearance.BorderColor = $t.Highlight
+                $c.FlatAppearance.BorderSize = 2
+            } elseif ($c.Parent -and [string]$c.Parent.Tag -eq 'header') {
+                $c.BackColor = $t.Header; $c.ForeColor = [System.Drawing.Color]::White; $c.FlatAppearance.BorderColor = $t.Highlight
             } else {
                 $c.BackColor = $t.Field; $c.ForeColor = $t.Text; $c.FlatAppearance.BorderColor = $t.Border
             }
@@ -182,10 +198,17 @@ function New-Card($parent, [string]$title, [int]$x, [int]$y, [int]$w, [int]$h) {
     $p = New-Object System.Windows.Forms.Panel
     $p.Tag = 'card'; $p.Location = New-Object System.Drawing.Point($x, $y); $p.Size = New-Object System.Drawing.Size($w, $h)
     $p.Anchor = 'Top,Left,Right'
+    # Yellow highlight down the left edge of every section, and under its title.
+    $strip = New-Object System.Windows.Forms.Panel
+    $strip.Tag = 'strip'; $strip.Location = New-Object System.Drawing.Point(0, 0); $strip.Size = New-Object System.Drawing.Size(4, $h); $strip.Anchor = 'Top,Bottom,Left'
+    $p.Controls.Add($strip)
     if ($title) {
         $l = New-Object System.Windows.Forms.Label
-        $l.Text = $title; $l.Font = $FontCard; $l.AutoSize = $true; $l.Location = New-Object System.Drawing.Point(16, 12)
+        $l.Text = $title; $l.Tag = 'cardtitle'; $l.Font = $FontCard; $l.AutoSize = $true; $l.Location = New-Object System.Drawing.Point(16, 12)
         $p.Controls.Add($l)
+        $rule = New-Object System.Windows.Forms.Panel
+        $rule.Tag = 'rule'; $rule.Location = New-Object System.Drawing.Point(17, 35); $rule.Size = New-Object System.Drawing.Size(36, 3)
+        $p.Controls.Add($rule)
     }
     $parent.Controls.Add($p)
     return $p
@@ -278,7 +301,7 @@ function Show-SetupWizard {
     $header.Tag = 'header'; $header.Dock = 'Top'; $header.Height = 72
     if ($AppIcon) {
         $pic = New-Object System.Windows.Forms.PictureBox
-        $pic.Image = (New-AppImage); $pic.SizeMode = 'Zoom'
+        $pic.Image = (New-AppImage); $pic.SizeMode = 'Zoom'; $pic.Padding = New-Object System.Windows.Forms.Padding(2)
         $pic.Location = New-Object System.Drawing.Point(20, 12); $pic.Size = New-Object System.Drawing.Size(48, 48)
         $header.Controls.Add($pic)
     }
@@ -539,7 +562,7 @@ $header.Tag = 'header'; $header.Dock = 'Top'; $header.Height = 76
 $header.Width = $form.ClientSize.Width
 if ($AppIcon) {
     $pic = New-Object System.Windows.Forms.PictureBox
-    $pic.Image = (New-AppImage); $pic.SizeMode = 'Zoom'
+    $pic.Image = (New-AppImage); $pic.SizeMode = 'Zoom'; $pic.Padding = New-Object System.Windows.Forms.Padding(2)
     $pic.Location = New-Object System.Drawing.Point(20, 14); $pic.Size = New-Object System.Drawing.Size(48, 48)
     $header.Controls.Add($pic)
 }
@@ -613,14 +636,32 @@ $comboList.Add_ItemCheck({
     if ($e.NewValue -eq 'Checked' -and $comboList.CheckedItems.Count -ge 3) { $e.NewValue = 'Unchecked'; Show-Message 'Pick up to 3 outfits to combine.' | Out-Null }
 })
 
+# Performance ranks card: which scenes to make.
+$cardR = New-Card $body 'Performance ranks' 20 576 $W 96
+New-Text $cardR 'A scene is made for each ticked rank. Ranked scenes drop whatever they need to reach that rank; Full keeps everything.' 16 42 'muted' ($W - 32) | Out-Null
+$rankBoxes = [ordered]@{}
+$rx = 16
+foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
+    $cb = New-Object System.Windows.Forms.CheckBox
+    $cb.Text = $r; $cb.AutoSize = $true; $cb.Location = New-Object System.Drawing.Point($rx, 66)
+    $cb.Checked = (@($settings.ranks) -contains $r)
+    $cb.Add_CheckedChanged({
+        $settings.ranks = @($rankBoxes.Keys | Where-Object { $rankBoxes[$_].Checked })
+        Save-Settings
+    })
+    $cardR.Controls.Add($cb)
+    $rankBoxes[$r] = $cb
+    $rx += 120
+}
+
 # Build row
-$buildBtn = New-Btn $body 'Build avatar project' 20 578 220 44 'primary'
+$buildBtn = New-Btn $body 'Build avatar project' 20 684 220 44 'primary'
 $buildBtn.Font = $FontCard
-$openBtn = New-Btn $body 'Open in Unity' 250 578 160 44
+$openBtn = New-Btn $body 'Open in Unity' 250 684 160 44
 $openBtn.Enabled = $false
 
 # Progress card
-$card3 = New-Card $body 'Progress' 20 636 $W 330
+$card3 = New-Card $body 'Progress' 20 742 $W 330
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($progress)
@@ -635,7 +676,7 @@ $card3.Controls.Add($logBox)
 # Cards follow the window width.
 $body.Add_Resize({
     $w = [Math]::Max(700, $body.ClientSize.Width - 40)
-    foreach ($c in @($card, $cardS, $card2, $card3)) { $c.Width = $w }
+    foreach ($c in @($card, $cardS, $card2, $cardR, $card3)) { $c.Width = $w }
 })
 
 function Update-MainInfo {
@@ -729,7 +770,7 @@ $settingsBtn.Add_Click({ Show-Settings })
 
 $script:buildStarted = $null
 $script:ranksDone = 0
-$script:scenesTotal = 5
+$script:scenesTotal = [Math]::Max(1, @($settings.ranks).Count)
 function Update-Progress([string]$line) {
     $pct = $null
     if ($line -match 'Resolving VRChat SDK') { $pct = 3; $stepLabel.Text = 'Downloading the VRChat SDK, Modular Avatar, AAO and Meshia' }
@@ -841,6 +882,8 @@ $buildBtn.Add_Click({
     $u = try { Find-Unity $settings.unityPath } catch { $null }
     if (-not $u) { Show-Message "Unity $UnityVersion was not found. Install it or pick it in Settings > Unity." | Out-Null; Show-Settings; return }
     if ($comboList.CheckedItems.Count -eq 1) { Show-Message 'Tick at least 2 outfits to combine, or none.' | Out-Null; return }
+    $ranks = @($rankBoxes.Keys | Where-Object { $rankBoxes[$_].Checked })
+    if ($ranks.Count -eq 0) { Show-Message 'Tick at least one performance rank to build.' | Out-Null; return }
 
     $name = if ($nameBox.Text) { $nameBox.Text } else { (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
     $script:lastProject = Join-Path $settings.projectsFolder $name
@@ -859,6 +902,7 @@ $buildBtn.Add_Click({
     elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }
     if ($faceBox.Checked) { $argsList += '-FaceTracking' }
     if (-not $texBox.Checked) { $argsList += '-NoTextureLimits' }
+    $argsList += '-Ranks'; $argsList += ($ranks -join ',')
     if ($comboList.CheckedItems.Count -ge 2) {
         $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
         $argsList += '-ComboRank'; $argsList += [string]$comboRankBox.SelectedItem

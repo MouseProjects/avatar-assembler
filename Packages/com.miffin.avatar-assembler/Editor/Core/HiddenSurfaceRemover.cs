@@ -1,0 +1,212 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEngine;
+
+namespace Miffin.AvatarAssembler
+{
+    /// <summary>
+    /// Removes the body's triangles that sit just under opaque clothes worn in the scene (skin under tights,
+    /// socks and sleeves). Nobody sees them, and once meshes are reduced they poke through the clothes as
+    /// patches of skin. Removing them fixes that and frees triangles for the parts people do see.
+    /// Works on a copy of the body mesh saved in the rank's folder; the imported body is not touched.
+    /// Ranked scenes only: the Full scene keeps the whole body. Clothes that a menu toggle can hide, and
+    /// see-through clothes (cutout or transparent), never hide the body.
+    /// </summary>
+    public class HiddenSurfaceRemover : IAvatarPostProcessor
+    {
+        public int Order => 190;
+
+        private static readonly Regex BodyName = new Regex(@"^(body|body_?\w?|素体|skin)$|body", RegexOptions.IgnoreCase);
+        private static readonly Regex NotBody = new Regex(@"tights?|stocking|sock|legging|pantyhose|cloth|wear|shirt|pants|skirt", RegexOptions.IgnoreCase);
+        // Hair, ears and tails have gaps between strands: skin under them must stay.
+        private static readonly Regex NotCover = new Regex(@"hair|kami|髪|ear|mimi|耳|tail|shippo|尻尾|face|head|eye|teeth|tongue", RegexOptions.IgnoreCase);
+
+        public void Process(AssembleContext ctx)
+        {
+            var rank = RankContext.Current;
+            if (rank == null || rank.Unlimited) return;
+
+            var toggled = ToggledNames(ctx.root);
+            var smrs = ctx.root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .Where(r => r.sharedMesh != null && r.enabled && r.gameObject.activeInHierarchy && !IsEditorOnly(r.transform)).ToList();
+            var bodies = smrs.Where(r => BodyName.IsMatch(r.name) && !NotBody.IsMatch(r.name)).ToList();
+            var candidates = smrs.Where(r => !bodies.Contains(r) && !NotCover.IsMatch(r.name) && NotTransparent(r)).ToList();
+            // Clothes that are always on hide the body for good: those triangles go. Clothes a menu can take off
+            // only push the body a little inward under them, so it can't poke through once both are reduced and
+            // nothing is missing when they're taken off.
+            // Cutout clothes (lace, sheer patterns) show the skin through their gaps, so they only tuck too.
+            var covers = candidates.Where(r => Opaque(r) && !IsToggled(r.transform, ctx.root.transform, toggled)).ToList();
+            var tucks = candidates.Except(covers).ToList();
+            if (bodies.Count == 0 || candidates.Count == 0) return;
+
+            // Distances scale with the avatar (6 mm on a 1.4 m avatar).
+            var height = Math.Max(0.5f, smrs.Select(r => r.bounds.max.y).DefaultIfEmpty(1.4f).Max() - ctx.root.transform.position.y);
+            var reach = 0.006f * height / 1.4f;
+
+            var grid = Grid(covers, reach);
+            var tuckGrid = Grid(tucks, reach);
+
+            var folder = $"{RankContext.OutputFolder ?? TargetSceneUtility.RecipeFolder(ctx.recipe)}/Hidden_{rank.name}";
+            var removedTotal = 0;
+            var tuckedTotal = 0;
+            foreach (var body in bodies)
+            {
+                var (verts, normals) = Baked(body);
+                var covered = new bool[verts.Length];
+                var tucked = new bool[verts.Length];
+                for (var i = 0; i < verts.Length; i++)
+                {
+                    covered[i] = IsCovered(verts[i], grid, reach);
+                    tucked[i] = !covered[i] && IsCovered(verts[i], tuckGrid, reach);
+                }
+
+                var source = body.sharedMesh;
+                var mesh = UnityEngine.Object.Instantiate(source);
+                mesh.name = source.name + "_" + rank.name;
+                var removed = 0;
+                var tuckCount = 0;
+                if (tucked.Any(x => x))
+                {
+                    // Push inward along the vertex normal, in the mesh's own space (bind pose).
+                    var mv = mesh.vertices;
+                    var mn = mesh.normals;
+                    var scale = Mathf.Max(1e-6f, body.transform.lossyScale.x);
+                    for (var i = 0; i < mv.Length && i < mn.Length; i++)
+                        if (tucked[i]) { mv[i] -= mn[i].normalized * (2f * reach / scale); tuckCount++; }
+                    mesh.vertices = mv;
+                }
+                for (var s = 0; s < mesh.subMeshCount; s++)
+                {
+                    var tris = mesh.GetTriangles(s);
+                    var kept = new List<int>(tris.Length);
+                    for (var t = 0; t < tris.Length; t += 3)
+                    {
+                        if (covered[tris[t]] && covered[tris[t + 1]] && covered[tris[t + 2]]) { removed++; continue; }
+                        kept.Add(tris[t]); kept.Add(tris[t + 1]); kept.Add(tris[t + 2]);
+                    }
+                    mesh.SetTriangles(kept, s, false);
+                }
+                tuckedTotal += tuckCount;
+                if (removed == 0 && tuckCount == 0) { UnityEngine.Object.DestroyImmediate(mesh); continue; }
+                mesh.RecalculateBounds();
+                TargetSceneUtility.EnsureFolder(folder);
+                var path = $"{folder}/{TargetSceneUtility.SafeName(body.name)}.asset";
+                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.CreateAsset(mesh, path);
+                body.sharedMesh = mesh;
+                EditorUtility.SetDirty(body);
+                removedTotal += removed;
+            }
+            if (removedTotal > 0 || tuckedTotal > 0)
+            {
+                AssetDatabase.SaveAssets();
+                ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: on a copy of the body, removed {removedTotal:N0} triangles hidden under {string.Join(", ", covers.Select(c => c.name))}" +
+                    (tuckedTotal > 0 ? $", and tucked {tuckedTotal:N0} vertices a little inward under {string.Join(", ", tucks.Select(c => c.name))} (they can be taken off in the menu)" : "") +
+                    ". Stops skin poking through.");
+            }
+        }
+
+        private static Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> Grid(IEnumerable<SkinnedMeshRenderer> renderers, float reach)
+        {
+            var grid = new Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>>();
+            foreach (var c in renderers)
+            {
+                var (verts, normals) = Baked(c);
+                for (var i = 0; i < verts.Length; i++)
+                {
+                    var key = Cell(verts[i], reach);
+                    if (!grid.TryGetValue(key, out var list)) grid[key] = list = new List<(Vector3, Vector3)>();
+                    list.Add((verts[i], normals[i]));
+                }
+            }
+            return grid;
+        }
+
+        private static bool IsCovered(Vector3 v, Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> grid, float reach)
+        {
+            var c = Cell(v, reach);
+            for (var x = -1; x <= 1; x++)
+            for (var y = -1; y <= 1; y++)
+            for (var z = -1; z <= 1; z++)
+            {
+                if (!grid.TryGetValue(new Vector3Int(c.x + x, c.y + y, c.z + z), out var list)) continue;
+                foreach (var (p, n) in list)
+                {
+                    var d = v - p;
+                    // Close to the cloth, and under it (not sticking out through it).
+                    if (d.sqrMagnitude <= reach * reach && Vector3.Dot(d, n) <= reach * 0.25f) return true;
+                }
+            }
+            return false;
+        }
+
+        private static Vector3Int Cell(Vector3 p, float size) =>
+            new Vector3Int(Mathf.FloorToInt(p.x / size), Mathf.FloorToInt(p.y / size), Mathf.FloorToInt(p.z / size));
+
+        private static (Vector3[] verts, Vector3[] normals) Baked(SkinnedMeshRenderer r)
+        {
+            var m = new Mesh();
+            r.BakeMesh(m, true);
+            var tr = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one);
+            var v = m.vertices.Select(x => tr.MultiplyPoint3x4(x)).ToArray();
+            var n = m.normals.Length == v.Length ? m.normals.Select(x => tr.MultiplyVector(x).normalized).ToArray() : new Vector3[v.Length];
+            UnityEngine.Object.DestroyImmediate(m);
+            return (v, n);
+        }
+
+        private static bool NotTransparent(Renderer r) =>
+            r.sharedMaterials.All(m => m != null && m.renderQueue < 2500);
+
+        private static bool Opaque(Renderer r) =>
+            r.sharedMaterials.All(m => m != null && m.renderQueue < 2450 && !(m.HasProperty("_Mode") && m.GetFloat("_Mode") > 0.5f));
+
+        /// <summary>Names of objects whose on/off state an animation changes (menu toggles).</summary>
+        private static HashSet<string> ToggledNames(GameObject root)
+        {
+            var names = new HashSet<string>();
+            var controllers = new HashSet<RuntimeAnimatorController>();
+            foreach (var c in root.GetComponentsInChildren<Component>(true))
+            {
+                if (c == null || c is Transform || c is Renderer) continue;
+                var it = new SerializedObject(c).GetIterator();
+                while (it.Next(true))
+                    if (it.propertyType == SerializedPropertyType.ObjectReference && it.objectReferenceValue is RuntimeAnimatorController rac)
+                        controllers.Add(rac);
+                // Modular Avatar Object Toggle and similar components name their targets directly.
+                if (c.GetType().Name.Contains("Toggle") || c.GetType().Name.Contains("MenuItem"))
+                {
+                    var it2 = new SerializedObject(c).GetIterator();
+                    while (it2.Next(true))
+                        if (it2.propertyType == SerializedPropertyType.ObjectReference && it2.objectReferenceValue is GameObject go) names.Add(go.name);
+                        else if (it2.propertyType == SerializedPropertyType.String && it2.name == "referencePath" && !string.IsNullOrEmpty(it2.stringValue)) names.Add(it2.stringValue.Split('/').Last());
+                }
+            }
+            foreach (var rac in controllers)
+                foreach (var clip in rac.animationClips)
+                {
+                    if (clip == null) continue;
+                    foreach (var b in AnimationUtility.GetCurveBindings(clip))
+                        if (!string.IsNullOrEmpty(b.path) && (b.propertyName == "m_IsActive" || b.propertyName == "m_Enabled"))
+                            names.Add(b.path.Split('/').Last());
+                }
+            return names;
+        }
+
+        private static bool IsToggled(Transform t, Transform root, HashSet<string> toggled)
+        {
+            for (; t != null && t != root; t = t.parent)
+                if (toggled.Contains(t.name)) return true;
+            return false;
+        }
+
+        private static bool IsEditorOnly(Transform t)
+        {
+            for (; t != null; t = t.parent)
+                if (t.CompareTag("EditorOnly")) return true;
+            return false;
+        }
+    }
+}

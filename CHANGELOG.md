@@ -3,6 +3,22 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.5.0] - 2026-12-14
+
+### Added
+- **Performance ranks section** under Outfits: a tick box for each rank (Excellent, Good, Medium, Poor, Full). Only the
+  ticked scenes are built. The choice is remembered.
+
+### Changed
+- **New look, from the icon.** Dark purple header and main buttons, a yellow highlight down each section and under its
+  title, and the icon in a lavender frame. Light, dark and "Same as Windows" all use it. The installer images match.
+- **No more skin showing through clothes.** The "holes" in reduced meshes were the body poking through tights once
+  both were reduced. In ranked scenes the body is now fixed up on a copy: triangles under opaque clothes that are
+  always worn are removed, and under clothes a menu can take off (or cutout clothes) the body is tucked a few
+  millimetres inward, so nothing is missing when they come off. Hair, ears and tails never hide the body.
+- **Safer polygon reduction.** The body, face and tight clothes keep their open edges and curves and at least half
+  their triangles where the rank allows; collapses that would flip a face are refused. Hair, tails, props and loose
+  clothes take the rest of the cut.
 ## [1.4.0] - 2026-12-14
 
 ### Changed

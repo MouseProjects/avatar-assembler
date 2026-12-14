@@ -78,6 +78,8 @@ again after a few months.
      per outfit with every rank.
    - **Set up face and eye tracking**: only does something if the avatar has face tracking blendshapes.
    - **Limit texture sizes** (on by default): main textures at most 1024, normal maps, masks and alpha maps at most 256.
+4. **Performance ranks**: tick the ranks you want a scene for (Excellent, Good, Medium, Poor, Full). Ranked scenes
+   drop whatever they need to reach that rank and hold the finished avatar, so the VRChat SDK panel shows the real rank.
    - **Combined outfits**: tick 2 or 3 outfits to put on one avatar, and the rank to aim for.
 5. Click **Build avatar project**. The progress bar and the line under it show what is happening. A first
    build takes 10 to 40 minutes depending on the avatar; Unity runs hidden in the background.
