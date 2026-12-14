@@ -136,7 +136,7 @@ namespace Miffin.AvatarAssembler
                     $"{map.Count - withTexture} Poiyomi material(s) have no main texture. Set it by hand in {folder}.");
         }
 
-        internal static bool WantsCutout(Material source, string originalShader)
+        public static bool WantsCutout(Material source, string originalShader)
         {
             var n = source.name.ToLowerInvariant();
             if (n.Contains("alpha") || n.Contains("transparent") || n.Contains("cutout") || n.Contains("lash")) return true;

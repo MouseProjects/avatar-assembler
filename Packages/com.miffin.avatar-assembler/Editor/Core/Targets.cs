@@ -107,7 +107,7 @@ namespace Miffin.AvatarAssembler
             {
                 case AvatarTargets.PcVrchat: return "Needs the VRChat Avatars SDK (com.vrchat.avatars) in this project.";
                 case AvatarTargets.QuestVrchat: return "Coming in milestone 2 (VRCQuestTools + AAO Avatar Optimizer).";
-                case AvatarTargets.Vrm: return "Coming in milestone 3 (UniVRM).";
+                case AvatarTargets.Vrm: return "Needs UniVRM (com.vrmc.gltf, com.vrmc.univrm and com.vrmc.vrm) in this project. Mouseembler adds it when a VRM option is ticked.";
                 case AvatarTargets.ChilloutVR: return "Coming in milestone 4. Generated in a separate ChilloutVR project from an exported recipe.";
                 default: return "Not available.";
             }

@@ -32,6 +32,17 @@ $VpmRepos = [ordered]@{
     'lilxyzw'         = 'https://lilxyzw.github.io/vpm-repos/vpm.json'
 }
 
+# UniVRM (VRM export), from the VRM Consortium's own GitHub repository. Newest release by default; this
+# tested version is used when GitHub can't be reached. To pin one, set packageVersions."com.vrmc.univrm" in settings.json.
+$UniVrmRepo = 'vrm-c/UniVRM'
+$UniVrmFallback = '0.131.5'
+$UniVrmPackages = [ordered]@{ 'UniGLTF' = 'com.vrmc.gltf'; 'VRM' = 'com.vrmc.univrm'; 'VRM10' = 'com.vrmc.vrm' }
+# The apps a VRM can be made for (Mouseembler's tick boxes), and the VRM version each one reads.
+$VrmAppInfo = [ordered]@{
+    'vseeface'  = @{ Label = 'VSeeFace'; Detail = 'VRM 0.x, with perfect sync when the face has ARKit shapes' }
+    'companion' = @{ Label = 'AI companion app'; Detail = 'VRM 1.0 (switch to 0.x in Settings if it needs that)' }
+}
+
 # The free shaders Mouseembler can add by itself (from their own VPM repositories). Paid ones, such as
 # Poiyomi Pro, are .unitypackage files the person adds in Settings. A project gets exactly one shader.
 $FreeShaders = [ordered]@{
@@ -92,6 +103,7 @@ function Get-AppSettings {
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
         packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'; textureLimits = $true
         ranks = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
+        vrmApps = @(); vrmCompanionVersion = '1.0'; vrmAuthor = ''
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -362,6 +374,64 @@ function Install-VpmPackage($index, [string]$id, [string]$version, [string]$proj
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
 }
 
+# UniVRM's three UPM packages, taken from the release's source zip on GitHub and embedded in the project
+# (no git needed on the PC). The zip is cached, so other projects reuse it.
+function Get-UniVrmVersion($pins) {
+    if ($pins -and $pins['com.vrmc.univrm']) { return [string]$pins['com.vrmc.univrm'] }
+    try {
+        $headers = @{ 'User-Agent' = "Mouseembler/$AppVersion"; 'Accept' = 'application/vnd.github+json' }
+        $r = Invoke-RestMethod "https://api.github.com/repos/$UniVrmRepo/releases/latest" -Headers $headers -TimeoutSec 20
+        $v = ([string]$r.tag_name).TrimStart('v')
+        if ($v -match '^\d+\.\d+\.\d+$') { return $v }
+    } catch { Write-Step "  Could not check for the newest UniVRM ($($_.Exception.Message)); using $UniVrmFallback." }
+    return $UniVrmFallback
+}
+
+function Install-UniVrm([string]$projectDir, $pins) {
+    $version = Get-UniVrmVersion $pins
+    $installed = Join-Path $projectDir 'Packages\com.vrmc.univrm\package.json'
+    if ((Test-Path $installed) -and ((Get-Content $installed -Raw | ConvertFrom-Json).version -eq $version)) {
+        Write-Step "  UniVRM $version (already in the project)"
+        return $version
+    }
+    $cacheDir = Join-Path $DataDir 'univrm'
+    New-Item -ItemType Directory -Force $cacheDir | Out-Null
+    $zip = Join-Path $cacheDir "UniVRM-$version.zip"
+    if (Test-Path $zip) {
+        Write-Step "  UniVRM $version (already downloaded)"
+    } else {
+        Write-Step "  downloading UniVRM $version from github.com/$UniVrmRepo (one time, about 100 MB)"
+        $tmp = "$zip.part"
+        Invoke-WebRequest -Uri "https://codeload.github.com/$UniVrmRepo/zip/refs/tags/v$version" -OutFile $tmp -UseBasicParsing -UserAgent "Mouseembler/$AppVersion"
+        Move-Item $tmp $zip -Force
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($folder in $UniVrmPackages.Keys) {
+            $id = $UniVrmPackages[$folder]
+            $dest = Join-Path $projectDir "Packages\$id"
+            if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+            # Entries look like UniVRM-0.131.5/Packages/VRM/Runtime/...; samples (Samples~) stay out.
+            $prefix = $null
+            foreach ($e in $archive.Entries) {
+                $parts = $e.FullName.Split('/')
+                if ($parts.Length -lt 4 -or $parts[1] -ne 'Packages' -or $parts[2] -ne $folder) { continue }
+                if (-not $prefix) { $prefix = "$($parts[0])/Packages/$folder/" }
+                $rel = $e.FullName.Substring($prefix.Length)
+                if (-not $rel -or $rel.StartsWith('Samples~') -or $rel.StartsWith('Tests')) { continue }
+                $out = Join-Path $dest ($rel -replace '/', '\')
+                if ($e.FullName.EndsWith('/')) { New-Item -ItemType Directory -Force $out | Out-Null; continue }
+                New-Item -ItemType Directory -Force (Split-Path -Parent $out) | Out-Null
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true)
+            }
+            if (-not (Test-Path (Join-Path $dest 'package.json'))) { throw "UniVRM $version has no Packages/$folder; pin another version (packageVersions in settings.json)." }
+        }
+    } finally { $archive.Dispose() }
+    Write-Step "  added UniVRM $version (com.vrmc.gltf, com.vrmc.univrm, com.vrmc.vrm)"
+    return $version
+}
+
 # A new, empty Unity project: Unity fills in the rest of ProjectSettings the first time it opens it.
 function New-UnityProject([string]$projectDir) {
     foreach ($d in 'Assets', 'Packages', 'ProjectSettings') { New-Item -ItemType Directory -Force (Join-Path $projectDir $d) | Out-Null }
@@ -442,7 +512,8 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
     [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
-    [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true, [string[]]$ranks = @()) {
+    [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true, [string[]]$ranks = @(),
+    [string[]]$vrmApps = @()) {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
@@ -508,6 +579,12 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     }
     ($vpm | ConvertTo-Json -Depth 6) | Set-Content (Join-Path $projectDir 'Packages\vpm-manifest.json') -Encoding utf8
 
+    $vrmApps = @($vrmApps | Where-Object { $_ })
+    if ($vrmApps.Count) {
+        Write-Step "Adding UniVRM for the VRM export ($(($vrmApps | ForEach-Object { $VrmAppInfo[$_].Label }) -join ', '))"
+        Install-UniVrm $projectDir $pins | Out-Null
+    }
+
     # The Mouseembler Unity package is copied into the project, so the project keeps working on its own
     # (and an app update never changes a project that is open in Unity).
     $embedded = Join-Path $projectDir 'Packages\com.miffin.avatar-assembler'
@@ -535,11 +612,15 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         shaderFamily = $family
         removeShaderFamily = $removeFamily
         textureLimits = $textureLimits
+        vrmApps      = $vrmApps
+        vrmCompanionVersion = $(if ($appSettings.vrmCompanionVersion) { [string]$appSettings.vrmCompanionVersion } else { '1.0' })
+        vrmAuthor    = [string]$appSettings.vrmAuthor
     }
     if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits ($comboRank target): $($comboOutfits -join ' + ')" }
     if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }
     elseif ($rankOutfit) { Write-Step "Excellent and Good scenes will wear: $rankOutfit" }
     if ($faceTracking) { Write-Step "Face and eye tracking: on (VRChat SDK built-in Face Tracking)" }
+    if ($vrmApps.Count) { Write-Step "VRM: one .vrm per outfit for $(($vrmApps | ForEach-Object { $VrmAppInfo[$_].Label }) -join ' and '), saved in $projectDir\VRM Exports" }
     ($config | ConvertTo-Json) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
 
     Write-Step "Step 1 of 2: importing shaders and avatar packages (Unity runs in the background; this takes a while)"

@@ -25,6 +25,9 @@ namespace Miffin.AvatarAssembler
         public bool singleOutfit;
         /// <summary>Textures packed into atlases and visible meshes merged (on for Excellent and Good).</summary>
         public bool atlas;
+        /// <summary>Keep every blend shape and mesh as it is (no AAO Trace And Optimize): the VRM export maps
+        /// face expressions and visemes by blend shape name, and AAO would drop the ones nothing animates.</summary>
+        public bool keepBlendShapes;
 
         // Effects and physics (VRChat PC limits). Unlimited (Full) keeps everything.
         public int particleSystems, particles, lights, physicsColliders, rigidbodies, audioSources, cloths, trailRenderers, lineRenderers;
@@ -67,6 +70,12 @@ namespace Miffin.AvatarAssembler
 
         /// <summary>Everything kept; only lossless AAO optimisation.</summary>
         public static readonly RankBudget PcFull = new RankBudget { name = "Full" };
+
+        /// <summary>
+        /// The VRM export: no limits, one look worn all the time (VRM has no menus), base clothes left out
+        /// when an outfit is worn, and every blend shape kept for expressions.
+        /// </summary>
+        public static readonly RankBudget Vrm = new RankBudget { name = "VRM", singleOutfit = true, keepBlendShapes = true };
 
         public static IReadOnlyList<RankBudget> PcRanks { get; } = new[] { PcExcellent, PcGood, PcMedium, PcPoor, PcFull };
 

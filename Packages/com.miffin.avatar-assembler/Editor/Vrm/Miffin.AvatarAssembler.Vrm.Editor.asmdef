@@ -1,0 +1,50 @@
+{
+    "name": "Miffin.AvatarAssembler.Vrm.Editor",
+    "rootNamespace": "Miffin.AvatarAssembler.Vrm",
+    "references": [
+        "Miffin.AvatarAssembler.Editor",
+        "VRM",
+        "MToon",
+        "UniGLTF",
+        "UniHumanoid",
+        "UniVRM.Editor",
+        "VRM10",
+        "VRC.SDKBase",
+        "VRC.SDK3A"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "VRCSDKBase.dll",
+        "VRCSDK3A.dll",
+        "VRC.Dynamics.dll",
+        "VRC.SDK3.Dynamics.PhysBone.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "AA_VRCSDK3_AVATARS",
+        "AA_UNIVRM"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.vrchat.avatars",
+            "expression": "3.7.0",
+            "define": "AA_VRCSDK3_AVATARS"
+        },
+        {
+            "name": "com.vrmc.univrm",
+            "expression": "0.120.0",
+            "define": "AA_UNIVRM"
+        },
+        {
+            "name": "com.vrmc.vrm",
+            "expression": "0.120.0",
+            "define": "AA_VRM10"
+        }
+    ],
+    "noEngineReferences": false
+}
