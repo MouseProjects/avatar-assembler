@@ -3,6 +3,15 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.5.1] - 2026-12-14
+
+### Changed
+- **The avatar and its clothes always keep the best quality; props take the cut.** Props (bags, letters, stickers,
+  pets, hand-held items and accessory packages) are reduced first. If that isn't enough, the biggest props are left
+  out of that rank's scene. Only what is still over comes off the avatar and clothes, evenly, and they keep their
+  shape (tails, hair and sleeves stay round). Ranked scenes only; Full keeps everything.
+- Reduction aims a little under the limit, so ranks are reached even where edges are kept.
+- Kaguya: Excellent scene 31,093 triangles (Excellent), Good scene 64,378 (Good).
 ## [1.5.0] - 2026-12-14
 
 ### Added

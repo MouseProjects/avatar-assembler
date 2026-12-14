@@ -41,35 +41,32 @@ namespace Miffin.AvatarAssembler.Meshia
             var renderers = ctx.root.GetComponentsInChildren<Renderer>(true)
                 .Where(r => (r is SkinnedMeshRenderer || r is MeshRenderer) && Triangles(r) > 0 && !IsEditorOnly(r.transform))
                 .ToList();
-            // The body, face and skin-tight clothes (tights, socks, leggings) sit on top of each other: reduced
-            // unevenly, one pokes through the other. They keep at least half their triangles; hair, tails,
-            // props and loose clothes take the rest of the cut.
-            var core = renderers.Where(IsCore).ToList();
-            var others = renderers.Except(core).ToList();
-            long coreTotal = core.Sum(r => (long)Triangles(r)), othersTotal = others.Sum(r => (long)Triangles(r));
-            const float othersMin = 0.08f;
-            var quality = (float)target / total;
-            var coreQuality = othersTotal == 0 ? quality
-                : Mathf.Clamp(Mathf.Max(Mathf.Min(0.5f, (target - othersTotal * othersMin) / Mathf.Max(1f, coreTotal)), quality), 0f, 1f);
-            var othersQuality = othersTotal == 0 ? 1f : Mathf.Clamp((target - coreTotal * coreQuality) / othersTotal, othersMin, 1f);
+            // The avatar and its clothes keep the best quality: props take the cut first (down to a fifth of
+            // their triangles; bigger props were already left out by PropBudget), and only what is still over
+            // comes off the avatar and clothes, evenly.
+            var props = renderers.Where(r => PropRules.IsProp(r, ctx)).ToList();
+            var main = renderers.Except(props).ToList();
+            var core = main.Where(IsCore).ToList();
+            long mainTotal = main.Sum(r => (long)Triangles(r)), propTotal = props.Sum(r => (long)Triangles(r));
+            var propQuality = propTotal == 0 ? 1f : Mathf.Clamp((float)(target - mainTotal) / propTotal, PropBudget.PropMinQuality, 1f);
+            var mainQuality = mainTotal == 0 ? 1f : Mathf.Clamp((target - propTotal * (propTotal == 0 ? 0 : propQuality)) / mainTotal, 0.05f, 1f);
 
             simplifier.Entries.Clear();
             foreach (var renderer in renderers)
             {
                 var original = Triangles(renderer);
-                var q = core.Contains(renderer) ? coreQuality : othersQuality;
+                var q = props.Contains(renderer) ? propQuality : mainQuality;
                 var entry = new MeshiaCascadingAvatarMeshSimplifierRendererEntry(renderer);
                 // A little under the exact share, since some meshes cannot be reduced as far as asked.
-                entry.TargetTriangleCount = Math.Max(1, (int)(original * q * 0.97f));
+                // Meshes that keep their edges can't always go as low as asked, so ask a little lower.
+                entry.TargetTriangleCount = Math.Max(1, (int)(original * q * 0.92f));
                 // No holes: open edges (cuffs, hems, UV seams) stay where they are, the shape's curves are kept,
                 // and collapses that would flip a face are refused.
                 // Hair cards and props are open pieces by design, so only the closed surfaces keep their edges.
                 var options = entry.Options;
-                if (core.Contains(renderer))
-                {
-                    options.PreserveBorderEdges = true;
-                    options.PreserveSurfaceCurvature = true;
-                }
+                if (core.Contains(renderer)) options.PreserveBorderEdges = true;
+                // The avatar and its clothes keep their shape (tails, hair and sleeves stay round).
+                if (!props.Contains(renderer)) options.PreserveSurfaceCurvature = true;
                 options.MinNormalDot = 0.5f;
                 entry.Options = options;
                 simplifier.Entries.Add(entry);
@@ -77,7 +74,7 @@ namespace Miffin.AvatarAssembler.Meshia
             EditorUtility.SetDirty(simplifier);
 
             ctx.result.Add(CheckSeverity.Ok,
-                $"Meshia polygon reduction added: about {total:N0} → {target:N0} triangles at upload (body, face and tight clothes keep {coreQuality:P0}, other meshes {othersQuality:P0}; open edges kept so no holes; kept meshes: {string.Join(", ", core.Select(r => r.name))}). " +
+                $"Meshia polygon reduction added: about {total:N0} → {target:N0} triangles at upload (avatar and clothes keep {mainQuality:P0}, props {propQuality:P0}; body and tight clothes keep their open edges so no holes). " +
                 "Change the target in Preferences > Avatar Assembler, or per mesh on the \"Polygon Reduction\" object.");
         }
 
