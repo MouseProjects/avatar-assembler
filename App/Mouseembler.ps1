@@ -36,7 +36,9 @@ param(
     # Keep texture sizes as they are (by default main textures are capped at 1024 and the rest at 256).
     [switch]$NoTextureLimits,
     # Which scenes to build, comma separated (Excellent,Good,Medium,Poor,Full). Empty means all.
-    [string]$Ranks = ''
+    [string]$Ranks = '',
+    # VRM files to make, comma separated: vseeface, companion. One .vrm per outfit for each.
+    [string]$Vrm = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,7 +65,8 @@ if ($Run) {
     $s = Get-AppSettings
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
-        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent) @(if ($Ranks) { $Ranks -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
+        $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent) @(if ($Ranks) { $Ranks -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } }) `
+            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } })
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
     } catch {
@@ -601,6 +604,19 @@ function Show-Settings {
     }
     if (-not $index) { New-Text $c 'Could not load the version lists (offline?). Builds still use the newest compatible versions.' 16 ($y + 4) 'muted' 640 | Out-Null }
 
+    # VRM export: author name written into the files, and the VRM version the AI companion app reads.
+    $c = New-Card $f 'VRM export' 20 1016 680 132
+    New-Text $c 'Author name in the VRM files' 16 48 'text' | Out-Null
+    $authorBox = New-Box $c ([string]$settings.vrmAuthor) 260 44 404
+    $authorBox.Add_TextChanged({ $settings.vrmAuthor = $authorBox.Text; Save-Settings })
+    New-Text $c 'AI companion app reads' 16 86 'text' | Out-Null
+    $vv = New-Object System.Windows.Forms.ComboBox
+    $vv.DropDownStyle = 'DropDownList'; $vv.Location = New-Object System.Drawing.Point(260, 82); $vv.Width = 404
+    [void]$vv.Items.Add('VRM 1.0 (three-vrm, Unity, Godot; recommended)'); [void]$vv.Items.Add('VRM 0.x (older apps)')
+    $vv.SelectedIndex = if ([string]$settings.vrmCompanionVersion -eq '0.x') { 1 } else { 0 }
+    $vv.Add_SelectedIndexChanged({ $settings.vrmCompanionVersion = if ($vv.SelectedIndex -eq 1) { '0.x' } else { '1.0' }; Save-Settings })
+    $c.Controls.Add($vv)
+
     $f.Add_FormClosed({ Update-MainInfo })
     [void]$f.ShowDialog()
 }
@@ -706,14 +722,34 @@ foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
     $rx += 120
 }
 
+# VRM card: VRM files for apps outside VRChat. VRM has no menus, so each outfit becomes its own file.
+$cardV = New-Card $body 'VRM export' 20 706 $W 100
+New-Text $cardV 'Make a .vrm for each outfit (and the base''s own clothes), with MToon materials, expressions and spring bones. Saved in the project''s VRM Exports folder.' 16 42 'muted' ($W - 32) | Out-Null
+$vrmBoxes = [ordered]@{}
+$vx = 16
+foreach ($app in $VrmAppInfo.Keys) {
+    $cb = New-Object System.Windows.Forms.CheckBox
+    $cb.Text = $VrmAppInfo[$app].Label; $cb.Tag = $app; $cb.AutoSize = $true; $cb.Location = New-Object System.Drawing.Point($vx, 68)
+    $cb.Checked = (@($settings.vrmApps) -contains $app)
+    $tip.SetToolTip($cb, $VrmAppInfo[$app].Detail)
+    $cb.Add_CheckedChanged({
+        $settings.vrmApps = @($vrmBoxes.Keys | Where-Object { $vrmBoxes[$_].Checked })
+        Save-Settings
+    })
+    $cardV.Controls.Add($cb)
+    $vrmBoxes[$app] = $cb
+    $vx += 200
+}
+$vrmNote = New-Text $cardV 'Author name and the companion app''s VRM version are in Settings.' ($vx + 20) 70 'muted' ($W - $vx - 36)
+
 # Build row
-$buildBtn = New-Btn $body 'Build avatar project' 20 706 220 44 'primary'
+$buildBtn = New-Btn $body 'Build avatar project' 20 818 220 44 'primary'
 $buildBtn.Font = $FontCard
-$openBtn = New-Btn $body 'Open in Unity' 250 706 160 44
+$openBtn = New-Btn $body 'Open in Unity' 250 818 160 44
 $openBtn.Enabled = $false
 
 # Progress card
-$card3 = New-Card $body 'Progress' 20 764 $W 330
+$card3 = New-Card $body 'Progress' 20 876 $W 330
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($progress)
@@ -728,7 +764,7 @@ $card3.Controls.Add($logBox)
 # Cards follow the window width.
 $body.Add_Resize({
     $w = [Math]::Max(700, $body.ClientSize.Width - 40)
-    foreach ($c in @($card, $cardS, $card2, $cardR, $card3)) { $c.Width = $w }
+    foreach ($c in @($card, $cardS, $card2, $cardR, $cardV, $card3)) { $c.Width = $w }
 })
 
 function Update-MainInfo {
@@ -834,6 +870,8 @@ function Update-Progress([string]$line) {
     elseif ($line -match 'Building (\d+) scene') { $script:scenesTotal = [Math]::Max(1, [int]$Matches[1]) }
     elseif ($line -match 'Step 2 of 2') { $pct = 70; $script:ranksDone = 0; $stepLabel.Text = 'Step 2 of 2: building the rank scenes' }
     elseif ($line -match '\] (Excellent|Good|Medium|Poor|Full) Ok: Placed base') { $stepLabel.Text = "Step 2 of 2: building the $($Matches[1]) scene ($($script:ranksDone + 1) of $($script:scenesTotal))" }
+    elseif ($line -match 'Adding UniVRM') { $stepLabel.Text = 'Adding UniVRM for the VRM export' }
+    elseif ($line -match '\]   VRM: (.+)$') { $stepLabel.Text = "Step 2 of 2: making the VRM for $($Matches[1])" }
     elseif ($line -match 'RESULT (.+?)\s+Assets/') {
         $script:ranksDone++
         $pct = 70 + [int](30 * $script:ranksDone / $script:scenesTotal)
@@ -935,7 +973,10 @@ $buildBtn.Add_Click({
     if (-not $u) { Show-Message "Unity $UnityVersion was not found. Install it or pick it in Settings > Unity." | Out-Null; Show-Settings; return }
     if ($comboList.CheckedItems.Count -eq 1) { Show-Message 'Tick at least 2 outfits to combine, or none.' | Out-Null; return }
     $ranks = @($rankBoxes.Keys | Where-Object { $rankBoxes[$_].Checked })
-    if ($ranks.Count -eq 0) { Show-Message 'Tick at least one performance rank to build.' | Out-Null; return }
+    $vrmApps = @($vrmBoxes.Keys | Where-Object { $vrmBoxes[$_].Checked })
+    if ($ranks.Count -eq 0 -and $vrmApps.Count -eq 0) { Show-Message 'Tick at least one performance rank or VRM app to build.' | Out-Null; return }
+    # VRM only: the Full scene is still made, as the VRChat version of the same avatar.
+    if ($ranks.Count -eq 0) { $ranks = @('Full') }
 
     $name = if ($nameBox.Text) { $nameBox.Text } else { (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
     $script:lastProject = Join-Path $settings.projectsFolder $name
@@ -955,6 +996,7 @@ $buildBtn.Add_Click({
     if ($faceBox.Checked) { $argsList += '-FaceTracking' }
     if (-not $texBox.Checked) { $argsList += '-NoTextureLimits' }
     $argsList += '-Ranks'; $argsList += ($ranks -join ',')
+    if ($vrmApps.Count) { $argsList += '-Vrm'; $argsList += ($vrmApps -join ',') }
     if ($comboList.CheckedItems.Count -ge 2) {
         $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
     }

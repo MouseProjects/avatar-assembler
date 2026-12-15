@@ -19,6 +19,7 @@ namespace Miffin.AvatarAssembler.AvatarOptimizer
         public void Process(AssembleContext ctx)
         {
             if (!AssemblerSettings.instance.autoOptimize) return;
+            if (RankContext.Current != null && RankContext.Current.keepBlendShapes) return;
             if (ctx.root.GetComponent<TraceAndOptimize>() == null)
                 Undo.AddComponent<TraceAndOptimize>(ctx.root);
             ctx.result.Add(CheckSeverity.Ok,

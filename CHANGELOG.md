@@ -3,6 +3,30 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.6.0] - 2026-12-16
+
+### Added
+- **VRM export** (new section under Performance ranks). Tick **VSeeFace** and/or **AI companion app** and the build
+  also makes a `.vrm` for the base in its own clothes and for each outfit. VRM apps have no menus, so each outfit is
+  its own file, saved in `<project>\VRM Exports\<avatar>\`. Each look also gets its own Unity scene
+  (`<avatar>/<outfit>/VRM/`) for checking or re-exporting with UniVRM.
+  - VSeeFace gets VRM 0.x (the only version it reads), with perfect sync clips when the face has the ARKit shapes.
+  - The AI companion app gets VRM 1.0 by default; switch it to 0.x in Settings > VRM export.
+  - Materials are copied to MToon (VRM's toon shader) with their textures, colours, shadow tint, normal maps,
+    emission, cutout or transparency and culling. The original Poiyomi / lilToon materials are not changed.
+  - Visemes and blink come from the avatar's VRChat lip sync and eyelid settings; Joy, Angry, Sorrow and Fun are
+    matched by blend shape name (English and Japanese). PhysBones become VRM spring bones, their colliders VRM
+    colliders. Eyes follow with the eye bones; first person view comes from the VRChat view position.
+  - The VRM's licence says personal use by the author only, no redistribution, as Booth assets require. The author
+    name is set in Settings > VRM export.
+  - UniVRM (newest release, from the VRM Consortium's GitHub) is added to the project only when a VRM box is ticked.
+
+### Fixed
+- Projects on a network drive: a brief network error while Mouseembler read Unity's log no longer stops the build
+  (Unity used to carry on alone in the background).
+- A package that fails to import (for example "Failed to copy package file" on a network drive) is tried up to two
+  more times, so the avatar no longer ends up missing a material such as its body.
+
 ## [1.5.2] - 2026-12-15
 
 ### Changed
@@ -20,6 +44,7 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   shape (tails, hair and sleeves stay round). Ranked scenes only; Full keeps everything.
 - Reduction aims a little under the limit, so ranks are reached even where edges are kept.
 - Kaguya: Excellent scene 31,093 triangles (Excellent), Good scene 64,378 (Good).
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

@@ -106,7 +106,7 @@ namespace Miffin.AvatarAssembler
 
             var folder = RankContext.OutputFolder ?? RecipeFolder(recipe);
             EnsureFolder(folder);
-            var rankSuffix = RankContext.Current != null ? "_" + RankContext.Current.name : "";
+            var rankSuffix = RankContext.Current != null && RankContext.Current.name != target.SceneSuffix ? "_" + RankContext.Current.name : "";
             var tag = string.IsNullOrEmpty(RankContext.SceneTag) ? "" : "_" + SafeName(RankContext.SceneTag);
             var scenePath = $"{folder}/{SafeName(recipe.AvatarName)}{tag}_{target.SceneSuffix}{rankSuffix}.unity";
 

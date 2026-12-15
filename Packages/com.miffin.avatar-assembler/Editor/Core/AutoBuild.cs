@@ -42,6 +42,15 @@ namespace Miffin.AvatarAssembler
             public bool textureLimits = true;
             /// <summary>Set up the SDK's built-in face and eye tracking.</summary>
             public bool faceTracking;
+            /// <summary>
+            /// VRM exports, one .vrm per look (the base's own clothes and each outfit) for each app listed:
+            /// "vseeface" (VRM 0.x), "companion" (the AI companion app), "vrm0", "vrm1". Empty = no VRM.
+            /// </summary>
+            public List<string> vrmApps = new List<string>();
+            /// <summary>VRM version for the AI companion app: "1.0" (default) or "0.x".</summary>
+            public string vrmCompanionVersion = "1.0";
+            /// <summary>Author name written into the VRM files.</summary>
+            public string vrmAuthor = "";
         }
 
         [Serializable]
@@ -169,6 +178,9 @@ namespace Miffin.AvatarAssembler
             public List<string> labels = new List<string>();
             public int next;
             public bool currentDone = true;
+            /// <summary>Failed tries of the current package; a network drive sometimes refuses a file copy once.</summary>
+            public int retries;
+            private const int MaxRetries = 2;
 
             private static string QueuePath => Path.Combine(Dir, "import-queue.json");
             private static bool _hooked;
@@ -246,6 +258,15 @@ namespace Miffin.AvatarAssembler
                 var q = Load();
                 if (q == null) return;
                 if (ok && q.next > 0 && q.next <= q.packages.Count) MarkImported(q.packages[q.next - 1]);
+                if (ok) q.retries = 0;
+                else if (q.next > 0 && q.retries < MaxRetries)
+                {
+                    // Import the same package again: Unity skips files that are already there and copies the missing ones.
+                    q.retries++;
+                    q.next--;
+                    Log($"Trying {q.labels[q.next]} again ({q.retries} of {MaxRetries}).");
+                }
+                else q.retries = 0;
                 q.currentDone = true;
                 q.Save();
                 EditorApplication.delayCall += StartNext;
@@ -425,6 +446,8 @@ namespace Miffin.AvatarAssembler
                             foreach (var p in recipe.data.parts) p.enabled = true;
                         }
                     }
+                    if (config.vrmApps != null && config.vrmApps.Count > 0)
+                        scenes += BuildVrm(config, recipe, outfits, avatarFolder, report);
                     report.AppendLine();
                 }
 
@@ -448,6 +471,75 @@ namespace Miffin.AvatarAssembler
                 Debug.LogException(e);
                 Fail(e.Message);
             }
+        }
+
+        private static readonly Regex AdultName = new Regex(@"r-?18|nsfw|nude|naked|18\+|uncensor", RegexOptions.IgnoreCase);
+
+        /// <summary>
+        /// VRM files: VRM apps have no menus, so each look is its own file. A look is the base in its own clothes,
+        /// or the base with one outfit (its own clothes left out). Accessories are worn too, except adult add-ons.
+        /// Scenes go in &lt;avatar&gt;/&lt;look&gt;/VRM/, the .vrm files in &lt;project&gt;/VRM Exports/&lt;avatar&gt;/.
+        /// </summary>
+        private static int BuildVrm(Config config, AvatarRecipe recipe, List<RecipePart> outfits, string avatarFolder, StringBuilder report)
+        {
+            var target = TargetRegistry.Get(AvatarTargets.Vrm);
+            string reason = null;
+            if (target == null || !target.IsAvailable(out reason))
+            {
+                var why = reason ?? TargetRegistry.MissingReason(AvatarTargets.Vrm);
+                report.AppendLine("VRM skipped: " + why);
+                Log("VRM skipped: " + why);
+                return 0;
+            }
+
+            VrmOptions.Apps = config.vrmApps.ToList();
+            VrmOptions.CompanionVersion = string.IsNullOrEmpty(config.vrmCompanionVersion) ? "1.0" : config.vrmCompanionVersion;
+            VrmOptions.Author = config.vrmAuthor ?? "";
+            report.AppendLine($"-- VRM for {string.Join(", ", config.vrmApps.Select(VrmApps.Label))} --");
+
+            var looks = new List<RecipePart> { null };
+            looks.AddRange(outfits);
+            var made = 0;
+            foreach (var look in looks)
+            {
+                var lookName = look == null ? "Default clothes" : look.Label;
+                var folder = $"{avatarFolder}/{TargetSceneUtility.SafeName(lookName)}/{target.SceneSuffix}";
+                TargetSceneUtility.EnsureFolder(folder);
+                RankContext.Current = RankBudget.Vrm;
+                RankContext.OutputFolder = folder;
+                RankContext.SceneTag = lookName;
+                VrmOptions.LookName = lookName;
+                foreach (var p in recipe.data.parts)
+                    p.enabled = p == look || (p.kind == AssetKind.Accessory && !AdultName.IsMatch((p.libraryPath ?? "") + " " + p.Label));
+                Log($"VRM: {lookName}");
+                try
+                {
+                    var result = target.Generate(recipe);
+                    foreach (var c in result.checks) Log($"VRM {lookName} {c.severity}: {c.message}");
+                    report.AppendLine($"{lookName,-10} {result.scenePath}");
+                    foreach (var c in result.checks.Where(c => c.message.StartsWith("Exported", StringComparison.Ordinal) ||
+                                                               c.message.StartsWith("VRM expressions", StringComparison.Ordinal) ||
+                                                               c.message.StartsWith("Perfect sync", StringComparison.Ordinal) ||
+                                                               c.severity == CheckSeverity.Error || c.severity == CheckSeverity.Warning))
+                        report.AppendLine((c.severity == CheckSeverity.Error ? "             ERROR: " : "             ") + c.message);
+                    if (!string.IsNullOrEmpty(result.scenePath)) made++;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                    report.AppendLine($"{lookName}: VRM failed: {e.Message}");
+                }
+                finally
+                {
+                    RankContext.Current = null;
+                    RankContext.OutputFolder = null;
+                    RankContext.SceneTag = null;
+                    VrmOptions.LookName = null;
+                    foreach (var p in recipe.data.parts) p.enabled = true;
+                }
+            }
+            report.AppendLine($"VRM files: {VrmOptions.ExportFolder(recipe.AvatarName)}");
+            return made;
         }
 
         /// <summary>

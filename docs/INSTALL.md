@@ -95,6 +95,18 @@ again after a few months.
 
 The report at `<project>\AvatarAssembler\report.txt` lists the rank each scene actually reached.
 
+## VRM files (VSeeFace, AI companion app)
+
+Tick **VSeeFace** and/or **AI companion app** in the **VRM export** section before you build. The build then also
+makes one `.vrm` for the base in its own clothes and one for each outfit, in `<project>\VRM Exports\<avatar>\`,
+for example `ChristmasCoat - VSeeFace.vrm`. Load that file in the app. VRM files can't switch outfits from a menu,
+so pick the file of the outfit you want.
+
+Each look also has a scene in `<avatar>/<outfit>/VRM/`. To change an expression, open that scene, edit the clips in
+its `Expressions` folder, then export again from the **VRM0** menu (**Export VRM 0.x...**). VRM 1.0 apps read VRM 0.x files too.
+
+The VRM's licence fields say the avatar is for your own use only, as Booth assets require. Don't share the files.
+
 ## Settings
 
 Open **Settings** at the top right of the main window. Changes are saved as you make them.
@@ -107,6 +119,8 @@ Open **Settings** at the top right of the main window. Changes are saved as you 
 - **Package versions**: leave on **Newest compatible** (recommended) or pick a specific VRChat SDK, Modular Avatar,
   AAO or Meshia version, for example to stay on one you know works.
 - **Platforms**, and **Run setup again**.
+- **VRM export**: the author name written into VRM files, and the VRM version the AI companion app reads
+  (VRM 1.0 by default, or 0.x for older apps).
 
 ## Updates
 
