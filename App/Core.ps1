@@ -467,22 +467,31 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     $lastStatus = ''
     $readNew = {
         # Reads only what Unity added to its log since last time; the log grows to tens of MB.
-        if (-not $script:aaReader -and (Test-Path $log)) {
-            $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
-            $script:aaReader = New-Object IO.StreamReader($fs)
-        }
-        $r = $script:aaReader
-        if (-not $r) { return }
-        while ($null -ne ($line = $r.ReadLine())) {
-            if ($line -match '^\[Avatar Assembler\] (.*)$') { Write-Step ("  " + $Matches[1]) }
-            elseif ($line -match '^Start importing (.+?) using Guid') { $script:aaImported++; $script:aaLast = $Matches[1] }
-            elseif ($line -match 'Compiling|Reloading assemblies|script compilation') { $script:aaLast = 'compiling scripts' }
-            elseif ($line -match 'No valid Unity Editor license|License is not active|Failed to activate|licen[cs]e.*(invalid|missing)') {
-                Write-Step "  Unity has no active licence. Open Unity Hub, sign in, and add a free Personal licence (Hub > Preferences > Licenses)."
+        # On a network drive a read can fail now and then ("An unexpected network error occurred"); the log is
+        # then reopened where it was on the next tick instead of ending the build while Unity carries on.
+        try {
+            if (-not $script:aaReader -and (Test-Path $log)) {
+                $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
+                if ($script:aaLogPos -gt 0 -and $script:aaLogPos -le $fs.Length) { $null = $fs.Seek($script:aaLogPos, 'Begin') }
+                $script:aaReader = New-Object IO.StreamReader($fs)
             }
+            $r = $script:aaReader
+            if (-not $r) { return }
+            while ($null -ne ($line = $r.ReadLine())) {
+                $script:aaLogPos = $r.BaseStream.Position
+                if ($line -match '^\[Avatar Assembler\] (.*)$') { Write-Step ("  " + $Matches[1]) }
+                elseif ($line -match '^Start importing (.+?) using Guid') { $script:aaImported++; $script:aaLast = $Matches[1] }
+                elseif ($line -match 'Compiling|Reloading assemblies|script compilation') { $script:aaLast = 'compiling scripts' }
+                elseif ($line -match 'No valid Unity Editor license|License is not active|Failed to activate|licen[cs]e.*(invalid|missing)') {
+                    Write-Step "  Unity has no active licence. Open Unity Hub, sign in, and add a free Personal licence (Hub > Preferences > Licenses)."
+                }
+            }
+        } catch {
+            # PowerShell wraps the IOException in a MethodInvocationException, so any read error lands here.
+            if ($script:aaReader) { try { $script:aaReader.Dispose() } catch {} ; $script:aaReader = $null }
         }
     }
-    $script:aaReader = $null; $script:aaImported = 0; $script:aaLast = ''
+    $script:aaReader = $null; $script:aaImported = 0; $script:aaLast = ''; $script:aaLogPos = 0
     $started = Get-Date
     while (-not $p.HasExited) {
         Start-Sleep -Seconds 2

@@ -178,6 +178,9 @@ namespace Miffin.AvatarAssembler
             public List<string> labels = new List<string>();
             public int next;
             public bool currentDone = true;
+            /// <summary>Failed tries of the current package; a network drive sometimes refuses a file copy once.</summary>
+            public int retries;
+            private const int MaxRetries = 2;
 
             private static string QueuePath => Path.Combine(Dir, "import-queue.json");
             private static bool _hooked;
@@ -255,6 +258,15 @@ namespace Miffin.AvatarAssembler
                 var q = Load();
                 if (q == null) return;
                 if (ok && q.next > 0 && q.next <= q.packages.Count) MarkImported(q.packages[q.next - 1]);
+                if (ok) q.retries = 0;
+                else if (q.next > 0 && q.retries < MaxRetries)
+                {
+                    // Import the same package again: Unity skips files that are already there and copies the missing ones.
+                    q.retries++;
+                    q.next--;
+                    Log($"Trying {q.labels[q.next]} again ({q.retries} of {MaxRetries}).");
+                }
+                else q.retries = 0;
                 q.currentDone = true;
                 q.Save();
                 EditorApplication.delayCall += StartNext;

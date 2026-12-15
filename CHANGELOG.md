@@ -21,6 +21,12 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
     name is set in Settings > VRM export.
   - UniVRM (newest release, from the VRM Consortium's GitHub) is added to the project only when a VRM box is ticked.
 
+### Fixed
+- Projects on a network drive: a brief network error while Mouseembler read Unity's log no longer stops the build
+  (Unity used to carry on alone in the background).
+- A package that fails to import (for example "Failed to copy package file" on a network drive) is tried up to two
+  more times, so the avatar no longer ends up missing a material such as its body.
+
 ## [1.5.1] - 2026-12-14
 
 ### Changed
