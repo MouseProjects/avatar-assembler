@@ -95,6 +95,7 @@ $settings = Get-AppSettings
 $script:allForms = New-Object System.Collections.Generic.List[System.Windows.Forms.Form]
 
 function Save-Settings { Save-AppSettings $settings }
+$script:paintedChecks = New-Object 'System.Collections.Generic.HashSet[object]'
 
 # ---------------------------------------------------------------- theme
 
@@ -143,11 +144,64 @@ function Set-ControlTheme($c, $t) {
             else { $c.ForeColor = if ($tag -eq 'muted') { $t.Muted } elseif ($tag -eq 'accent') { $t.Accent } else { $t.Text } }
         }
         '^PictureBox$' { if ($c.Parent -and [string]$c.Parent.Tag -eq 'header') { $c.BackColor = $t.Lavender } }
-        '^(CheckBox|RadioButton)$' { $c.ForeColor = $t.Text; $c.BackColor = [System.Drawing.Color]::Transparent }
+        '^(CheckBox|RadioButton)$' {
+            $c.ForeColor = $t.Text; $c.BackColor = [System.Drawing.Color]::Transparent
+            # Tick boxes and option dots are drawn in the palette (purple with a yellow tick), not Windows blue.
+            $c.FlatStyle = 'Flat'
+            if (-not $script:paintedChecks.Contains($c)) {
+                [void]$script:paintedChecks.Add($c)
+                $c.Add_Paint({
+                    param($s, $e)
+                    $p = Get-Palette
+                    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+                    $size = 14; $y = [int](($s.Height - $size) / 2); $box = New-Object System.Drawing.Rectangle(0, $y, $size, $size)
+                    $bg = New-Object System.Drawing.SolidBrush $s.Parent.BackColor
+                    $g.FillRectangle($bg, -1, ($y - 1), ($size + 3), ($size + 3)); $bg.Dispose()
+                    $on = if ($s -is [System.Windows.Forms.CheckBox]) { $s.Checked } else { $s.Checked }
+                    $fill = New-Object System.Drawing.SolidBrush $(if (-not $s.Enabled) { $p.Border } elseif ($on) { $p.Accent } else { $p.Field })
+                    $pen = New-Object System.Drawing.Pen $(if ($on) { $p.Highlight } else { $p.Lavender }), 1.5
+                    if ($s -is [System.Windows.Forms.RadioButton]) {
+                        $g.FillEllipse($fill, $box); $g.DrawEllipse($pen, $box)
+                        if ($on) { $dot = New-Object System.Drawing.SolidBrush $p.Highlight; $g.FillEllipse($dot, ($box.X + 4), ($box.Y + 4), 6, 6); $dot.Dispose() }
+                    } else {
+                        $g.FillRectangle($fill, $box); $g.DrawRectangle($pen, $box)
+                        if ($on) {
+                            $tick = New-Object System.Drawing.Pen $p.Highlight, 2
+                            $g.DrawLines($tick, [System.Drawing.Point[]]@((New-Object System.Drawing.Point(3, ($y + 7))), (New-Object System.Drawing.Point(6, ($y + 10))), (New-Object System.Drawing.Point(11, ($y + 4)))))
+                            $tick.Dispose()
+                        }
+                    }
+                    $fill.Dispose(); $pen.Dispose()
+                })
+            }
+        }
         '^(TextBox|ComboBox|CheckedListBox|ListBox)$' {
             $c.BackColor = $t.Field; $c.ForeColor = $t.Text
             if ($c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.ListBox]) { $c.BorderStyle = 'FixedSingle' }
-            if ($c -is [System.Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat' }
+            if ($c -is [System.Windows.Forms.ComboBox]) {
+                $c.FlatStyle = 'Flat'
+                # Draw the list ourselves so the highlighted item is purple, not Windows blue.
+                if ($c.DrawMode -ne 'OwnerDrawFixed') {
+                    $c.DrawMode = 'OwnerDrawFixed'
+                    $c.Add_DrawItem({
+                        param($s, $e)
+                        if ($e.Index -lt 0) { return }
+                        $p = Get-Palette
+                        $selected = ($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0
+                        $back = if ($selected) { $p.Accent } else { $p.Field }
+                        $fore = if ($selected) { [System.Drawing.Color]::White } else { $p.Text }
+                        $b = New-Object System.Drawing.SolidBrush $back
+                        $e.Graphics.FillRectangle($b, $e.Bounds); $b.Dispose()
+                        if ($selected) {
+                            $y = New-Object System.Drawing.SolidBrush $p.Highlight
+                            $e.Graphics.FillRectangle($y, $e.Bounds.X, $e.Bounds.Y, 3, $e.Bounds.Height); $y.Dispose()
+                        }
+                        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$s.Items[$e.Index], $s.Font,
+                            (New-Object System.Drawing.Rectangle(($e.Bounds.X + 6), $e.Bounds.Y, ($e.Bounds.Width - 6), $e.Bounds.Height)), $fore,
+                            ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis))
+                    })
+                }
+            }
         }
         '^Button$' {
             if ($tag -eq 'lock') { return }   # the padlock keeps its red / green
@@ -636,25 +690,23 @@ $texBox.Add_CheckedChanged({ $settings.textureLimits = $texBox.Checked; Save-Set
 $card2.Controls.Add($texBox)
 New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 134 'muted' | Out-Null
 $comboList = New-Object System.Windows.Forms.CheckedListBox
-$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 156); $comboList.Size = New-Object System.Drawing.Size(($W - 280), 110)
+$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 156); $comboList.Size = New-Object System.Drawing.Size(($W - 32), 110)
 $comboList.Anchor = 'Top,Left,Right'
 $card2.Controls.Add($comboList)
-$rl = New-Text $card2 'Aim for rank' ($W - 248) 156 'muted'; $rl.Anchor = 'Top,Right'
-$comboRankBox = New-Object System.Windows.Forms.ComboBox
-$comboRankBox.DropDownStyle = 'DropDownList'; $comboRankBox.Location = New-Object System.Drawing.Point(($W - 248), 178); $comboRankBox.Width = 140; $comboRankBox.Anchor = 'Top,Right'
-foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor') { [void]$comboRankBox.Items.Add($r) }
-$comboRankBox.SelectedItem = 'Good'
-$card2.Controls.Add($comboRankBox)
-$cw = New-Text $card2 'It may not reach this rank: VRChat counts hidden outfits too. It is optimised as close as it can get.' ($W - 248) 210 'muted'
-$cw.AutoSize = $false; $cw.Size = New-Object System.Drawing.Size(232, 56); $cw.Anchor = 'Top,Right'
 $comboList.Add_ItemCheck({
     param($s, $e)
     if ($e.NewValue -eq 'Checked' -and $comboList.CheckedItems.Count -ge 3) { $e.NewValue = 'Unchecked'; Show-Message 'Pick up to 3 outfits to combine.' | Out-Null }
+    $n = $comboList.CheckedItems.Count + $(if ($e.NewValue -eq 'Checked') { 1 } else { -1 })
+    $comboNote.Visible = $n -ge 2
 })
+# No system-blue selection bar in the list: ticking is what matters.
+$comboList.Add_SelectedIndexChanged({ $comboList.BeginInvoke([Action]{ $comboList.ClearSelected() }) | Out-Null })
 
 # Performance ranks card: which scenes to make.
-$cardR = New-Card $body 'Performance ranks' 20 576 $W 96
+$cardR = New-Card $body 'Performance ranks' 20 576 $W 118
 New-Text $cardR 'A scene is made for each ticked rank. Ranked scenes drop whatever they need to reach that rank; Full keeps everything.' 16 42 'muted' ($W - 32) | Out-Null
+$comboNote = New-Text $cardR 'Combined outfits get a scene per ticked rank too. Hidden outfits still count, so they may fall a little short.' 16 92 'muted' ($W - 32)
+$comboNote.Visible = $false
 $rankBoxes = [ordered]@{}
 $rx = 16
 foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
@@ -671,7 +723,7 @@ foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
 }
 
 # VRM card: VRM files for apps outside VRChat. VRM has no menus, so each outfit becomes its own file.
-$cardV = New-Card $body 'VRM export' 20 684 $W 100
+$cardV = New-Card $body 'VRM export' 20 706 $W 100
 New-Text $cardV 'Make a .vrm for each outfit (and the base''s own clothes), with MToon materials, expressions and spring bones. Saved in the project''s VRM Exports folder.' 16 42 'muted' ($W - 32) | Out-Null
 $vrmBoxes = [ordered]@{}
 $vx = 16
@@ -691,13 +743,13 @@ foreach ($app in $VrmAppInfo.Keys) {
 $vrmNote = New-Text $cardV 'Author name and the companion app''s VRM version are in Settings.' ($vx + 20) 70 'muted' ($W - $vx - 36)
 
 # Build row
-$buildBtn = New-Btn $body 'Build avatar project' 20 796 220 44 'primary'
+$buildBtn = New-Btn $body 'Build avatar project' 20 818 220 44 'primary'
 $buildBtn.Font = $FontCard
-$openBtn = New-Btn $body 'Open in Unity' 250 796 160 44
+$openBtn = New-Btn $body 'Open in Unity' 250 818 160 44
 $openBtn.Enabled = $false
 
 # Progress card
-$card3 = New-Card $body 'Progress' 20 854 $W 330
+$card3 = New-Card $body 'Progress' 20 876 $W 330
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($progress)
@@ -947,7 +999,6 @@ $buildBtn.Add_Click({
     if ($vrmApps.Count) { $argsList += '-Vrm'; $argsList += ($vrmApps -join ',') }
     if ($comboList.CheckedItems.Count -ge 2) {
         $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
-        $argsList += '-ComboRank'; $argsList += [string]$comboRankBox.SelectedItem
     }
 
     $script:worker = Start-Process powershell.exe -ArgumentList $argsList -WindowStyle Hidden -PassThru `

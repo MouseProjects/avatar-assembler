@@ -355,9 +355,12 @@ namespace Miffin.AvatarAssembler
                         .Where(p => p != null).Distinct().ToList();
                     if (combo.Count >= 2)
                     {
+                        // One combined scene for each ticked rank.
                         var comboName = string.Join(" + ", combo.Select(p => p.Label));
-                        variants.Add((null, string.IsNullOrEmpty(config.comboRank) ? "Good" : config.comboRank,
-                            $"{avatarFolder}/Combined/{TargetSceneUtility.SafeName(comboName)}/{target.SceneSuffix}", combo));
+                        var comboRanks = (config.ranks ?? new List<string>()).Where(r => RankBudget.PcByName(r) != null).ToList();
+                        if (comboRanks.Count == 0) comboRanks.Add(string.IsNullOrEmpty(config.comboRank) ? "Good" : config.comboRank);
+                        foreach (var r in comboRanks)
+                            variants.Add((null, r, $"{avatarFolder}/Combined/{TargetSceneUtility.SafeName(comboName)}/{target.SceneSuffix}", combo));
                     }
                     else if ((config.comboOutfits?.Count ?? 0) > 0)
                         report.AppendLine($"Combined outfits skipped: only {combo.Count} of the chosen outfits were found in the avatar folder (needs 2 or 3).");

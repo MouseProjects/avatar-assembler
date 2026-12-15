@@ -27,6 +27,14 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - A package that fails to import (for example "Failed to copy package file" on a network drive) is tried up to two
   more times, so the avatar no longer ends up missing a material such as its body.
 
+## [1.5.2] - 2026-12-15
+
+### Changed
+- **"Aim for rank" is gone.** Combined outfits now get a scene for each ticked performance rank. The note that hidden
+  outfits still count (so a combined scene may fall a little short of its rank) now sits under the rank tick boxes and
+  shows when 2 or more outfits are combined.
+- **No Windows blue left.** Dropdown lists highlight in purple with a yellow marker, and tick boxes and option dots are
+  purple with a yellow tick, in light and dark.
 ## [1.5.1] - 2026-12-14
 
 ### Changed
