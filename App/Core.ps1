@@ -536,7 +536,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         removeShaderFamily = $removeFamily
         textureLimits = $textureLimits
     }
-    if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits ($comboRank target): $($comboOutfits -join ' + ')" }
+    if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits (a scene for each ticked rank): $($comboOutfits -join ' + ')" }
     if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }
     elseif ($rankOutfit) { Write-Step "Excellent and Good scenes will wear: $rankOutfit" }
     if ($faceTracking) { Write-Step "Face and eye tracking: on (VRChat SDK built-in Face Tracking)" }
