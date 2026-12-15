@@ -3,7 +3,7 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
-## [Unreleased]
+## [1.6.0] - 2026-12-16
 
 ### Added
 - **VRM export** (new section under Performance ranks). Tick **VSeeFace** and/or **AI companion app** and the build
