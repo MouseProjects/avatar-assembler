@@ -267,11 +267,23 @@ namespace Miffin.AvatarAssembler.Vrm
         // Common Booth / VRChat face blend shape names (English and Japanese) for each VRM emotion.
         private static readonly (BlendShapePreset preset, Regex pattern)[] EmotionNames =
         {
-            (BlendShapePreset.Joy, new Regex(@"^(joy|smile|happy|笑顔|笑い|にこ|ニコ|喜び?)", RegexOptions.IgnoreCase)),
-            (BlendShapePreset.Angry, new Regex(@"^(angry|anger|怒り?)", RegexOptions.IgnoreCase)),
-            (BlendShapePreset.Sorrow, new Regex(@"^(sorrow|sad|悲しみ|悲|困る?|泣き)", RegexOptions.IgnoreCase)),
-            (BlendShapePreset.Fun, new Regex(@"^(fun|grin|楽しい?|にやり|ニヤリ|ワクワク)", RegexOptions.IgnoreCase)),
+            (BlendShapePreset.Joy, new Regex(EmotionPrefix + @"(joy|smile|happy|笑顔|笑い|にこ|ニコ|喜び?)", RegexOptions.IgnoreCase)),
+            (BlendShapePreset.Angry, new Regex(EmotionPrefix + @"(angry|anger|怒り?)", RegexOptions.IgnoreCase)),
+            (BlendShapePreset.Sorrow, new Regex(EmotionPrefix + @"(sorrow|sad|悲しみ|悲|困る?|泣き)", RegexOptions.IgnoreCase)),
+            // VRM 1.0 calls this one "relaxed" (the AI companion app uses it for calm moods).
+            (BlendShapePreset.Fun, new Regex(EmotionPrefix + @"(fun|relax|calm|grin|楽しい?|にやり|ニヤリ|ワクワク|穏やか|なごみ)", RegexOptions.IgnoreCase)),
         };
+
+        // Shape names often carry a group prefix, e.g. "face_smile" or "Emo.Angry".
+        private const string EmotionPrefix = @"^(?:(?:face|emo|emotion|expression|表情)[_.\- ]?)?";
+
+        /// <summary>
+        /// VRM 0.x has no "surprised" preset, but a custom clip with this exact name becomes VRM 1.0's
+        /// surprised expression when migrated (UniVRM does that), which the AI companion app plays when the
+        /// character is picked up or falls. VSeeFace shows it as a custom expression.
+        /// </summary>
+        private const string SurprisedClip = "Surprised";
+        private static readonly Regex SurprisedName = new Regex(EmotionPrefix + @"(surprise|shock|驚き?|びっくり)", RegexOptions.IgnoreCase);
 
         private static readonly Regex BlinkName = new Regex(@"^(blink|eye_?close|eyes_?closed?|まばたき|目閉じ|瞬き)$", RegexOptions.IgnoreCase);
         private static readonly Regex BlinkLeftName = new Regex(@"^(blink_?l(eft)?|wink_?l(eft)?|eye_?blink_?left|ウィンク左?|左目閉じ)$", RegexOptions.IgnoreCase);
@@ -336,7 +348,7 @@ namespace Miffin.AvatarAssembler.Vrm
                     .Select(s => new BlendShapeBinding { RelativePath = s.path, Index = s.index, Weight = 100f }).ToArray();
                 AssetDatabase.CreateAsset(clip, $"{clipsFolder}/{TargetSceneUtility.SafeName(clip.BlendShapeName)}.asset");
                 avatar.Clips.Add(clip);
-                if (clip.Values.Length > 0 && preset != BlendShapePreset.Unknown) summary.expressions.Add(clip.BlendShapeName);
+                if (clip.Values.Length > 0 && (preset != BlendShapePreset.Unknown || name == SurprisedClip)) summary.expressions.Add(clip.BlendShapeName);
                 return clip;
             }
 
@@ -381,6 +393,8 @@ namespace Miffin.AvatarAssembler.Vrm
 
             foreach (var (preset, pattern) in EmotionNames)
                 Add(preset, null, new[] { Match(pattern) });
+            var surprised = Match(SurprisedName);
+            if (surprised != null) Add(BlendShapePreset.Unknown, SurprisedClip, new[] { surprised });
 
             // Eyes turn with bones, so the look direction clips stay empty (VRM still wants them present).
             Add(BlendShapePreset.LookUp, null, Enumerable.Empty<Shape>());
