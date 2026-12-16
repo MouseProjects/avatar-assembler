@@ -3,6 +3,14 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [1.6.1] - 2026-12-16
+
+### Changed
+- **VRM export matched to the AI companion app** (three-vrm 3, which reads VRM 1.0 and 0.x). VRM files now also
+  carry a **surprised** expression (the app plays it when a character is picked up or falls), and the calm
+  "relaxed" expression is found from names like relax or calm too. Emotion shapes with a group prefix, such as
+  `face_smile`, are recognised as well. VSeeFace shows Surprised as a custom expression.
+
 ## [1.6.0] - 2026-12-16
 
 ### Added
