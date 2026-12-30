@@ -379,7 +379,8 @@ def test_blink(share):
     # From the skin to the rim and then back into the head.
     lid = lambda up: lambda u, v: np.c_[0.03 * (u - 0.5), np.where(v < 0.7, -0.1 + 0.4 * (0.03 * (u - 0.5)) ** 2, -0.1 + 0.02 * (v - 0.7)),
                                         curve(0.03 * (u - 0.5)) - 0.012 * (1 - up) + (0.03 if up else -0.03) * np.maximum(0, 0.7 - v)]
-    s = surface([grid(lid(1), 60, 60, False), grid(lid(0), 43, 50, False)], two_bones(1, 2, 1.0), [
+    outward = lambda g: (g[0], -g[1], g[2], g[3][:, ::-1]) if g[1][:, 1].sum() > 0 else g
+    s = surface([outward(grid(lid(1), 60, 60, False)), outward(grid(lid(0), 43, 50, False))], two_bones(1, 2, 1.0), [
         lambda pos, k=k: (np.arange(61 * 61), np.c_[np.zeros((61 * 61, 2)), -0.012 * np.clip(1 - (pos[:61 * 61, 2] - curve(pos[:61 * 61, 0])) / 0.018, 0, 1)] * (1 if k == 0 else 0.1), np.zeros((61 * 61, 3))) for k in range(8)])
     s.names = ["vrc.blink"] + [f"other_{k}" for k in range(7)]
     coat = grid(around(lambda u, v: 0.2 + 0.02 * np.sin(12 * np.pi * u), lambda v: v), 160, 100, True)
