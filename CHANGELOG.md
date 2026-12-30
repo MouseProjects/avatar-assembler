@@ -48,6 +48,10 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
     avatar's own chest PhysBones. PC VRChat only; VRM files are not affected.
 
 ### Fixed
+- **Magenta outfits.** When a creator ships an outfit's materials or textures as a separate package, that package is now
+  found in the avatar folder and imported with the outfit. Packages with only PSD files are left out.
+- **The avatar's own clothes showing under an outfit** when they sit in a group, like Kaguya's school outfit. They are
+  now taken off, or switched in the Outfits menu, like single pieces were before.
 - Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
 - Props left out of a ranked scene no longer count towards its triangles, so the avatar isn't reduced more than needed.
 - Rank measurements no longer count objects tagged EditorOnly, which the upload leaves out.

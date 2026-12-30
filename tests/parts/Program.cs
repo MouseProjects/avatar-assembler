@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Miffin.AvatarAssembler;
 using UnityEngine;
@@ -82,6 +83,55 @@ var joinedTris = tris.Concat(new[] { head[0], head[1], ear[0] }).ToArray();
 var j = MeshIslands.Select(verts.ToArray(), new[] { joinedTris }, W(1f, 0f), S());
 Check("joined ear stays", j.removedTriangles, 0);
 Check("joined ear reported", j.joinedSlots, Ears);
+
+// Which materials an outfit package is missing, and which package has them.
+string G(char c) => new string(c, 32);
+MaterialLinks Package(params (char guid, string path, string asset, string meta)[] assets)
+{
+    var tar = new MemoryStream();
+    void Put(string name, string text)
+    {
+        var data = System.Text.Encoding.UTF8.GetBytes(text);
+        var h = new byte[512];
+        System.Text.Encoding.ASCII.GetBytes(name).CopyTo(h, 0);
+        System.Text.Encoding.ASCII.GetBytes(Convert.ToString(data.Length, 8).PadLeft(11, '0')).CopyTo(h, 124);
+        h[156] = (byte)'0';
+        tar.Write(h); tar.Write(data); tar.Write(new byte[(512 - data.Length % 512) % 512]);
+    }
+    foreach (var a in assets)
+    {
+        if (a.asset != null) Put(G(a.guid) + "/asset", a.asset);
+        Put(G(a.guid) + "/asset.meta", "guid: " + G(a.guid) + "\n" + a.meta);
+        Put(G(a.guid) + "/pathname", a.path + "\n00");
+    }
+    tar.Write(new byte[1024]);
+    var packed = new MemoryStream();
+    using (var gz = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Fastest, true)) gz.Write(tar.ToArray());
+    packed.Position = 0;
+    return MaterialLinks.Read(packed);
+}
+string Mat(char c) => "{fileID: 2100000, guid: " + G(c) + ", type: 2}";
+string Tex(char c) => "{fileID: 2800000, guid: " + G(c) + ",\n    type: 3}";
+string Set(IEnumerable<string> guids) => string.Concat(guids.Select(g => g[0]).OrderBy(c => c));
+
+var outfit = Package(
+    ('1', "Assets/O/Outfit.prefab", "%YAML 1.1\n- " + Mat('a') + "\n- " + Mat('b') + "\n script: {fileID: 11500000, guid: " + G('f') + ", type: 3}", ""),
+    ('2', "Assets/O/Outfit.fbx", "Kaydara", "externalObjects:\n second: " + Mat('c')),
+    ('b', "Assets/O/own.mat", "%YAML 1.1\n" + Tex('d'), ""));
+var mats = Package(
+    ('a', "Assets/O/a.mat", "%YAML 1.1\n shader: {fileID: 4800000, guid: " + G('e') + ", type: 3}\n" + Tex('5'), ""),
+    ('c', "Assets/O/c.mat", "%YAML 1.1\n", ""),
+    ('9', "Assets/O/unused.mat", "%YAML 1.1\n" + Tex('6'), ""));
+var texs = Package(('5', "Assets/O/a.png", "PNG", ""), ('d', "Assets/O/d.png", "PNG", ""));
+Func<string, bool> nowhere = g => false;
+Check("missing materials and textures", Set(MaterialLinks.Missing(outfit, new MaterialLinks[0], nowhere)), "acd");
+Check("what the project has is not missing", Set(MaterialLinks.Missing(outfit, new MaterialLinks[0], g => g == G('d'))), "ac");
+Check("a found material needs its texture", Set(MaterialLinks.Missing(outfit, new[] { mats }, nowhere)), "5d");
+Check("all found", Set(MaterialLinks.Missing(outfit, new[] { mats, texs }, nowhere)), "");
+Check("PSD package", MaterialLinks.IsPsdOnly("Neol Bear_PSD.unitypackage"), true);
+Check("materials with PSD", MaterialLinks.IsPsdOnly("Neol Bear_mat&psd.unitypackage"), false);
+Check("materials package", MaterialLinks.IsPsdOnly("Neol Bear_mat&tex.unitypackage"), false);
+Check("same folder is nearer", MaterialLinks.SharedFolders("Kaguya/Outfits/A/a.zip", "kaguya/Outfits/A/m.zip") > MaterialLinks.SharedFolders("Kaguya/Outfits/A/a.zip", "Kaguya/Outfits/B/m.zip"), true);
 
 Console.WriteLine(failed == 0 ? "All part checks passed." : $"{failed} check(s) failed.");
 return failed == 0 ? 0 : 1;

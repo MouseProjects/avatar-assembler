@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Checks for the add-on part logic that need no Unity: dotnet run (in this folder). -->
+  <!-- Checks for the add-on part and material package logic that need no Unity: dotnet run (in this folder). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -10,5 +10,7 @@
     <PackageReference Include="Unity3D.SDK" Version="2021.1.14.1" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/PartSlots.cs" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/MeshIslands.cs" />
+    <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/UnityPackageReader.cs" />
+    <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/MaterialLinks.cs" />
   </ItemGroup>
 </Project>

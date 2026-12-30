@@ -164,6 +164,8 @@ namespace Miffin.AvatarAssembler
                     PackageImporter.Prepare(b, InnerFor(b, id), out var basePkgs);
                     foreach (var p in basePkgs) queue.Add(p, "base " + b.fileName);
 
+                    var parts = new List<(LibraryItem item, List<string> packages)>();
+                    var noPrefab = new List<LibraryItem>();
                     // Hair packages come in only when picked under Extra parts, where they can replace the base's own.
                     foreach (var part in items.Where(i => (i.kind == AssetKind.Outfit || i.kind == AssetKind.Accessory) && i.partMode != PartMode.Skip))
                     {
@@ -174,10 +176,18 @@ namespace Miffin.AvatarAssembler
                         if (!forThis && part.partMode != PartMode.FullOnly && byBase.Count == 1) forThis = true;
                         if (!forThis) continue;
                         var prefabs = PackageImporter.Prepare(part, InnerFor(part, id), out var partPkgs);
-                        if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); continue; }
-                        Log($"  {part.kind}: {part.relativePath}");
-                        foreach (var p in partPkgs) queue.Add(p, part.kind.ToString().ToLowerInvariant() + " " + part.fileName);
+                        if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); noPrefab.Add(part); continue; }
+                        parts.Add((part, partPkgs));
                         planned.parts.Add(part.relativePath);
+                    }
+
+                    var materials = new MaterialPackages(id, items, noPrefab, basePkgs, config.shaderFamily, Log);
+                    foreach (var (part, partPkgs) in parts)
+                    {
+                        Log($"  {part.kind}: {part.relativePath}");
+                        // Before the part itself, so its models find their materials when they are imported.
+                        foreach (var p in materials.For(part, partPkgs)) queue.Add(p, "materials " + Path.GetFileName(p) + " for " + part.fileName);
+                        foreach (var p in partPkgs) queue.Add(p, part.kind.ToString().ToLowerInvariant() + " " + part.fileName);
                     }
                     plan.avatars.Add(planned);
                 }

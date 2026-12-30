@@ -17,11 +17,12 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
     {
         public const string OutfitParameter = "AA_Outfit";
 
-        // Direct children of a base that are part of the body, not clothes the outfit menu should hide.
+        // Objects of a base that are part of the body, not clothes the outfit menu should hide.
         private static readonly Regex BodyPart = new Regex(
             @"(?<![a-z])(body|face|head|hair|ears?|tails?|eyes?|teeth|tooth|tongue|lash(es)?|brows?|nails?|horns?|wings?|halo|tattoos?)(?![a-z])" +
             @"|mimi|kemo|shippo|underwear|inner|armature|anchor|素体|体|髪|顔|耳|尻尾|しっぽ",
             RegexOptions.IgnoreCase);
+        private static readonly Regex NotClothes = new Regex("marshmallow", RegexOptions.IgnoreCase);
 
         public int Order => 0;
 
@@ -96,19 +97,43 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             }
         }
 
+        /// <summary>
+        /// The base's own clothes: meshes directly under the avatar, and groups of meshes ("kaguya_cloth"). A group that
+        /// also holds body parts is not taken whole; only the clothes inside it are.
+        /// </summary>
         public static List<GameObject> BaseClothes(GameObject root, HashSet<GameObject> placed)
         {
+            var animator = root.GetComponent<Animator>();
+            var hips = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
             var result = new List<GameObject>();
-            foreach (Transform child in root.transform)
-            {
-                var go = child.gameObject;
-                if (placed.Contains(go) || !go.activeSelf) continue;
-                if (go.GetComponent<SkinnedMeshRenderer>() == null && go.GetComponent<MeshRenderer>() == null) continue;
-                if (BodyPart.IsMatch(go.name) || PartSlots.Match(go.name) != PartSlot.None) continue;
-                result.Add(go);
-            }
+            foreach (Transform child in root.transform) CollectClothes(child, placed, hips, result);
             return result;
         }
+
+        /// <summary>Adds the clothes in t to result. Returns true when all the visible meshes in t are clothes.</summary>
+        private static bool CollectClothes(Transform t, HashSet<GameObject> placed, Transform hips, List<GameObject> result)
+        {
+            var go = t.gameObject;
+            if (!go.activeSelf) return true;
+            if (placed.Contains(go) || (hips != null && hips.IsChildOf(t))) return false;
+            if (BodyPart.IsMatch(go.name) || NotClothes.IsMatch(go.name) || PartSlots.Match(go.name) != PartSlot.None) return false;
+            if (IsMesh(go))
+            {
+                result.Add(go);
+                return true;
+            }
+
+            var inside = new List<GameObject>();
+            var all = true;
+            foreach (Transform child in t) all &= CollectClothes(child, placed, hips, inside);
+            // No meshes at all (menus, colliders, contacts): not clothes, and nothing that keeps a group from being clothes.
+            if (inside.Count == 0) return all;
+            if (all) result.Add(go);
+            else result.AddRange(inside);
+            return all;
+        }
+
+        private static bool IsMesh(GameObject go) => go.GetComponent<SkinnedMeshRenderer>() != null || go.GetComponent<MeshRenderer>() != null;
 
         private static GameObject CreateSubmenu(Transform root, string name)
         {
