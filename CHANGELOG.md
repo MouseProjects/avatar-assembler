@@ -11,6 +11,8 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   QuickFlat and QuickWrap for Poiyomi Toon and Pro. The default is **As the creators made it**, which changes nothing.
   - A look goes on copies of each scene's materials (`Materials_Look`), never on the imported ones, so it can be
     changed on any later build without unlocking the shader.
+  - A few preset effects that looked wrong on a whole avatar are left out: Poiyomi's received shadows, second rim light,
+    clear coat, stylised highlight and screen space AO.
   - Ranks that pack materials together (such as Good) get the look's shading without its outlines.
   - Textures, tints, normal maps, emission and transparency are kept. Eyes, brows, lashes and the mouth are left alone.
 - **Poiyomi Pro** has its own entry in the Shader list. It is a paid shader and is not included: picking it asks for the

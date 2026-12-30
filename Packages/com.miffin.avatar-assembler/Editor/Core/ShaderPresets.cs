@@ -59,6 +59,12 @@ namespace Miffin.AvatarAssembler
             @"^_(UseShadow|Shadow(?!.*LOD$).*|UseRim|Rim.*|UseBacklight|Backlight.*|BackfaceForceShadow|" +
             @"Outline(Color|LitColor|LitApplyTex|LitScale|LitOffset|LitShadowReceive|Width|FixWidth|EnableLighting|TexHSVG))$");
 
+        // Parts of the Poiyomi presets left out. They are made for one material at a time; on a whole avatar the test
+        // builds showed dark cast shadows on skin, white bands on clothes and pale specks. Screen space AO needs a depth
+        // texture that most worlds don't have.
+        private static readonly Regex PoiyomiSkipped = new Regex(
+            @"^_(SSAO.*|EnableRim2Lighting|ClearCoatBRDF|StylizedSpecular|Shadow(2nd|3rd)?Receive|LightingCastedShadows)$");
+
         private static readonly Regex KeywordAttribute = new Regex(@"^(?<type>ThryToggle|Toggle|KeywordEnum)\s*\((?<args>.*)\)$");
 
         public static bool IsKnown(string key) => key != null && (LilToonLooks.ContainsKey(key) || PoiyomiLooks.ContainsKey(key));
@@ -267,7 +273,7 @@ namespace Miffin.AvatarAssembler
 
         /// <summary>
         /// A Poiyomi preset is a material that tags each property it sets with "&lt;name&gt;_isPreset". Empty texture slots
-        /// are not copied, so masks stay. Screen space AO is left out: it needs a depth texture most worlds don't have.
+        /// are not copied, so masks stay.
         /// </summary>
         private static void ApplyPoiyomi(Material m, Material preset)
         {
@@ -278,7 +284,7 @@ namespace Miffin.AvatarAssembler
             {
                 var name = shader.GetPropertyName(i);
                 if (preset.GetTag(name + "_isPreset", false, "") != "true") continue;
-                if (name.StartsWith("_SSAO", StringComparison.Ordinal)) continue;
+                if (PoiyomiSkipped.IsMatch(name)) continue;
                 switch (shader.GetPropertyType(i))
                 {
                     case ShaderPropertyType.Color: m.SetColor(name, values.GetColor(name)); break;
