@@ -20,6 +20,7 @@ namespace Miffin.AvatarAssembler.Meshia
             if (ctx.target == null || ctx.target.Target != AvatarTargets.PcVrchat) return;
             var rank = RankContext.Current;
             if (rank != null && rank.Unlimited) return;
+            if (BlenderOptimizer.Reduced == ctx.root) return;
             var target = rank != null ? rank.triangles : AssemblerSettings.instance.pcTriangleTarget;
             if (target <= 0) return;
 

@@ -11,8 +11,9 @@ Why it doesn't tear meshes:
   * Unity stores a vertex once per UV seam and hard edge. Those copies are welded first, so a seam is a normal
     edge that can't open up. Copies whose blend shapes or bone weights differ (closed lips, eyelids) stay apart.
   * Open edges that meet another mesh (the neck, wrists) are locked, so the two still line up afterwards.
-  * Every result is compared with the original. New open edges, or surface that went missing, make it try again
-    with more triangles, up to leaving that mesh alone. The rest of the avatar then makes up the difference.
+  * Every result is compared with the original, one UV island at a time. Where surface went missing, moved too far,
+    slid onto its neighbour's texture or got a new open edge, that spot is kept as it was and the mesh is reduced
+    again around it. A mesh that still fails keeps more triangles, and the others make up the difference.
 """
 import json
 import os
@@ -29,8 +30,13 @@ IMPORTANCE = "mouseembler_importance"
 PROP_FLOOR = 0.2          # props go down to a fifth before the avatar and clothes lose anything
 DETAIL_KEEP = 2.0         # faces and hands keep about this many times the share the rest of the mesh keeps
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
-WORST_GAP = 0.012         # of avatar height: how far any bit of the original may end up from the new surface
-GAP_STEPS = 5
+# Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
+WORST_GAP = 0.008         # how far any bit of the original may end up from the new surface
+WORST_SLIDE = 0.002       # how far a texture's edge (stripes, eyes, trims) may move over the surface
+SPECK = 0.0015            # loose pieces smaller than this may go
+REPAIRS = 7               # tries per mesh, each keeping the spots that went wrong in the last one
+MOST_KEPT = 0.1           # of a mesh's points: with more trouble spots than this, the mesh needs a bigger share
+SLACK = (1.0, 1.6, 2.5)   # when the limit can't be reached, shape may drift this much more; holes stay forbidden
 
 
 def log(text):
@@ -174,6 +180,21 @@ def charts(tri, count):
         label = new
 
 
+def seam_points(tri, spot):
+    """Points on an edge between two triangles whose textures don't run on across it."""
+    e = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]).astype("i8")
+    t = np.concatenate([spot[:, [0, 1]], spot[:, [1, 2]], spot[:, [2, 0]]]).astype("i8")
+    turn = e[:, 0] > e[:, 1]
+    e[turn], t[turn] = e[turn][:, ::-1], t[turn][:, ::-1]
+    u, which, count = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+    different = len(u) and len(np.unique(np.c_[which.ravel(), t], axis=0)) != len(u)
+    if not different:
+        return np.zeros(0, "i8")
+    pairs = np.unique(np.c_[which.ravel(), t], axis=0)[:, 0]
+    sides = np.bincount(pairs, minlength=len(u))
+    return np.unique(u[sides > 1])
+
+
 def prepare(info, s):
     w = Work()
     w.info, w.source = info, s
@@ -196,11 +217,20 @@ def prepare(info, s):
     w.chart = charts(w.corner, len(s.pos))
     w.locked = np.zeros(len(used), bool)
     w.open_edges = boundary_points(w.tri) if len(w.tri) else np.zeros((0, 2), "i8")
+    w.frozen = np.zeros(len(used), bool)
     w.vertex = source_of[used]           # one Unity vertex behind each welded point
     w.pos = s.pos[w.vertex]
     w.world = s.world[w.vertex]
     if len(used) == 0:
         return w                         # only zero-size triangles: left as it is
+    # UV islands: triangles joined by an edge the texture runs across.
+    uv = np.round(s.uvs[0][w.corner.ravel(), :2] * 8192).astype("i8") if s.uvs else np.zeros((w.tri.size, 2), "i8")
+    spot = rows(np.c_[w.tri.ravel(), uv]).reshape(-1, 3)
+    w.island = charts(spot, int(spot.max()) + 1)
+    w.island_of_chart = np.zeros(w.chart.max() + 1, "i8")
+    w.island_of_chart[w.chart] = w.island
+    w.seams = seam_points(w.tri, spot)
+    w.trees = {}
     w.scale = float(np.ptp(w.world, axis=0).max()) / max(float(np.ptp(w.pos, axis=0).max()), 1e-9)
     return w
 
@@ -218,7 +248,9 @@ def importance_of(w, detail_bones):
         for index, dpos, _ in s.shapes:
             moved[index[np.linalg.norm(dpos, axis=1) > limit]] += 1
         value = np.maximum(value, np.clip(moved / 6.0, 0, 1))
-    return value[w.vertex]
+    value = value[w.vertex]
+    value[w.seams] = 1.0     # edges of trims, eyes and other textures: they show when they move
+    return value
 
 
 def build(w, importance):
@@ -263,14 +295,6 @@ def build(w, importance):
                 if x > 0:
                     d[slot[b]] = d.get(slot[b], 0.0) + x
         d[len(w.bones)] = float(importance[i])
-    # Everything within one edge of a locked point stays as it is; the locked point itself then can't move.
-    keep = w.locked[w.tri].any(axis=1)
-    near = np.zeros(len(w.pos), bool)
-    near[w.tri[keep].ravel()] = True
-    for v in bm.verts:
-        v.select = not near[v.index]
-    bm.select_mode = {"VERT"}
-    bm.select_flush_mode()
     bm.to_mesh(me)
     bm.free()
 
@@ -297,6 +321,8 @@ def get(data, prop, count, width, dtype="f4"):
 
 def collapse(w, ratio, factor):
     """A reduced copy of the prepared mesh."""
+    # Blender takes the ratio over the selected part only; ask for more there so the whole mesh ends at the ratio.
+    ratio = min(1.0, max(0.01, 1 - (1 - ratio) / max(w.free_share, 1e-6)))
     ob = w.object.copy()
     ob.data = w.object.data.copy()
     bpy.context.scene.collection.objects.link(ob)
@@ -318,6 +344,20 @@ def discard(ob):
     bpy.data.meshes.remove(me)
 
 
+def select_free(w):
+    """Leaves everything within one edge of a locked or frozen point out of the reduction: such a point can't move."""
+    keep = (w.locked | w.frozen)[w.tri].any(axis=1)
+    fixed = np.zeros(len(w.pos), bool)
+    fixed[w.tri[keep].ravel()] = True
+    me = w.object.data
+    edges = get(me.edges, "vertices", len(me.edges), 2, "i4")
+    me.vertices.foreach_set("select", ~fixed)
+    me.edges.foreach_set("select", ~fixed[edges].any(axis=1))
+    free = ~fixed[w.tri].any(axis=1)
+    me.polygons.foreach_set("select", free)
+    w.free_share = float(free.mean())
+
+
 def triangles(ob):
     return len(ob.data.loop_triangles)
 
@@ -330,7 +370,7 @@ def detail_share(w, ob):
 
 def reduce_to(w, ratio):
     """Reduces to a share of the triangles; faces and hands keep a bigger share than the rest."""
-    if not 0.02 < w.detail.mean() < 0.9:
+    if not 0.002 < w.detail.mean() < 0.9:
         return collapse(w, ratio, 0.0)
     want = min(1.0, ratio * DETAIL_KEEP)
     low, high, best, best_miss = -7.0, 1.0, None, None
@@ -338,7 +378,9 @@ def reduce_to(w, ratio):
         middle = (low + high) / 2
         ob = collapse(w, ratio, 10.0 ** middle)
         share = detail_share(w, ob)
-        miss = abs(share - want)
+        # Too much protection can stop Blender before it gets to the ratio; the ratio matters more than the detail.
+        over = max(0.0, triangles(ob) / len(w.tri) - ratio * 1.03)
+        miss = abs(share - want) + 10 * over
         if best is None or miss < best_miss:
             if best is not None:
                 discard(best)
@@ -347,7 +389,7 @@ def reduce_to(w, ratio):
             discard(ob)
         if miss < 0.04:
             break
-        if share < want:
+        if share < want and not over:
             low = middle
         else:
             high = middle
@@ -372,35 +414,98 @@ def segments_tree(points):
     return k
 
 
-def check(w, ob, height):
-    """What went wrong with a reduced mesh, or None. Distances are shares of the avatar's height."""
-    pos, tri = reduced_arrays(ob)
-    if len(tri) == 0:
-        return "nothing left", 1.0
-    unit = w.scale / height
-    tree = BVHTree.FromPolygons(pos.tolist(), tri.tolist())
-    centres = w.pos[w.tri].mean(axis=1)
-    step = max(1, len(centres) // 20000)
-    samples = np.concatenate([w.pos[:: max(1, len(w.pos) // 20000)], centres[::step]])
-    gaps = np.array([(tree.find_nearest(Vector(p))[3] or 0.0) for p in samples.tolist()]) * unit
-    worst = float(gaps.max())
-    if worst > WORST_GAP:
-        return f"part of the surface moved {worst:.1%} of the avatar's height", worst
+def island_tree(w, island):
+    """The original surface of one UV island, and which triangles it has. Made once per mesh."""
+    if not w.trees:
+        order = np.argsort(w.island, kind="stable")
+        w.trees = {i: [faces, None] for i, faces in
+                   enumerate(np.split(order, np.searchsorted(w.island[order], np.arange(1, w.island.max() + 1))))}
+    entry = w.trees[island]
+    if entry[1] is None:
+        entry[1] = tree_of(w.pos, w.tri[entry[0]])
+    return entry
 
-    # An open edge away from every original open edge is a hole.
+
+def tree_of(pos, tri):
+    points, local = np.unique(tri, return_inverse=True)
+    return BVHTree.FromPolygons(pos[points].tolist(), local.reshape(-1, 3).tolist())
+
+
+def distances(tree, points):
+    return np.array([tree.find_nearest(Vector(p))[3] or 0.0 for p in points.tolist()])
+
+
+def check(w, ob, height, slack):
+    """Compares a reduced mesh with its original. Returns the original points where it went wrong, the largest gap
+    (a share of the avatar's height) and what the trouble was."""
+    pos, tri = reduced_arrays(ob)
+    unit = w.scale / height
+    bad = np.zeros(len(w.pos), bool)
+    why = {}
+    if len(tri) == 0:
+        bad[:] = True
+        return bad, 1.0, "nothing left"
+    me = ob.data
+    faces = get(me.loop_triangles, "polygon_index", len(tri), 1, "i4")
+    island = w.island_of_chart[get(me.attributes["chart"].data, "value", len(me.polygons), 1, "i4")[faces]]
+    order = np.argsort(island, kind="stable")
+    starts = np.searchsorted(island[order], np.arange(w.island.max() + 2))
+    middle = pos[tri].mean(axis=1)
+    old_middle = w.pos[w.tri].mean(axis=1)
+    whole = w.trees[-1][1] if w.trees else None
+    worst = 0.0
+    if whole is None:
+        island_tree(w, 0)
+        whole = tree_of(w.pos, w.tri)
+        w.trees[-1] = [None, whole]
+    for i in range(int(w.island.max()) + 1):
+        old_faces, old_tree = island_tree(w, i)
+        points = np.unique(w.tri[old_faces])
+        size = float(np.linalg.norm(np.ptp(w.pos[points], axis=0))) * unit
+        new_faces = order[starts[i]:starts[i + 1]]
+        if len(new_faces) == 0:
+            if size > SPECK:
+                bad[points] = True
+                why["a piece vanished"] = why.get("a piece vanished", 0) + 1
+            continue
+        # Small pieces (buttons, bows) are held to their own size.
+        allowed = min(WORST_GAP * slack, max(SPECK, size * 0.12 * slack))
+        new_tree = tree_of(pos, tri[new_faces])
+        gap = distances(new_tree, w.pos[points]) * unit
+        gap_middle = distances(new_tree, old_middle[old_faces]) * unit
+        worst = max(worst, float(gap.max()), float(gap_middle.max()))
+        far, far_middle = gap > allowed, gap_middle > allowed
+        if far.any() or far_middle.any():
+            bad[points[far]] = True
+            bad[w.tri[old_faces[far_middle]].ravel()] = True
+            why["part of the surface moved"] = why.get("part of the surface moved", 0) + 1
+        # The other way round: new surface where this piece of texture never was.
+        # Sideways only: a flatter curve is not a slide, so what the point is away from the whole surface is taken off.
+        away = distances(old_tree, middle[new_faces]) * unit
+        slid = np.where(away > WORST_SLIDE * slack)[0]
+        slid = slid[away[slid] - distances(whole, middle[new_faces[slid]]) * unit > WORST_SLIDE * slack]
+        if len(slid):
+            for p in middle[new_faces[slid]].tolist():
+                bad[w.tri[old_faces[old_tree.find_nearest(Vector(p))[2]]]] = True
+            why["a texture edge slid"] = why.get("a texture edge slid", 0) + 1
+
+    # An open edge away from every original open edge is a hole. No slack here.
     edges = boundary_points(tri)
     if len(edges):
-        middle = pos[edges].mean(axis=1)
-        if len(w.open_edges) == 0:
-            return f"{len(edges)} open edges on a closed mesh", worst
-        a, b = w.pos[w.open_edges[:, 0]], w.pos[w.open_edges[:, 1]]
-        old = segments_tree(np.concatenate([a, (a + b) / 2, b]).tolist())
-        far = np.array([old.find(p)[2] for p in middle.tolist()]) * unit
+        spots = pos[edges].mean(axis=1)
         length = np.linalg.norm(pos[edges[:, 0]] - pos[edges[:, 1]], axis=1) * unit
-        holes = int((far > WORST_GAP + length / 2).sum())
-        if holes:
-            return f"{holes} new open edges", worst
-    return None, worst
+        if len(w.open_edges):
+            a, b = w.pos[w.open_edges[:, 0]], w.pos[w.open_edges[:, 1]]
+            old = segments_tree(np.concatenate([a, (a + b) / 2, b]).tolist())
+            holes = np.array([old.find(p)[2] for p in spots.tolist()]) * unit > WORST_GAP + length / 2
+        else:
+            holes = np.ones(len(edges), bool)
+        if holes.any():
+            points = segments_tree(w.pos.tolist())
+            for p in spots[holes].tolist():
+                bad[points.find(p)[1]] = True
+            why["a new open edge"] = int(holes.sum())
+    return bad, worst, ", ".join(why)
 
 
 # ---------------------------------------------------------------- back to Unity's layout
@@ -606,25 +711,18 @@ def main(job_path):
             build(w, importance_of(w, w.info["detailBones"]))
 
     results = {}
-    goal = target * 0.995
-    for _ in range(6):
-        share = shares(works, goal, lambda w: lowest[id(w)])
-        changed = False
-        for w in works:
-            ratio = share[id(w)]
-            old = results.get(id(w))
-            if old and abs(old["ratio"] - ratio) < 0.001:
-                continue
-            changed = True
-            if old and old["object"] is not None:
-                discard(old["object"])
-            results[id(w)] = settle(w, ratio, height)
-            if results[id(w)]["ratio"] > ratio + 0.003:
-                lowest[id(w)] = results[id(w)]["ratio"]      # its checks don't allow less
-        total = sum(r["triangles"] for r in results.values())
-        if total <= target or not changed:
+    for slack in SLACK:
+        if slack > 1:
+            log(f"{total:,} triangles is over the limit; trying again with {slack:g}x the drift allowed")
+            results, keep = {}, results
+            for w in works:
+                if lowest[id(w)] < 1.0 or keep[id(w)]["object"] is not None:
+                    lowest[id(w)] = 0.0 if len(w.tri) > MIN_TRIANGLES else 1.0
+                if keep[id(w)]["object"] is not None:
+                    discard(keep[id(w)]["object"])
+        total = share_out(works, target, lowest, results, height, slack)
+        if total <= target:
             break
-        goal -= total - target * 0.99       # some meshes can't go quite as low as asked: ask a little lower
 
     report = {"blender": bpy.app.version_string, "triangles": 0, "meshes": []}
     for i, w in enumerate(works):
@@ -649,23 +747,63 @@ def main(job_path):
     log(f"Done in {report['seconds']} s: {report['triangles']:,} triangles")
 
 
-def settle(w, ratio, height):
-    """The most reduced version at or above the wanted share that passes every check."""
-    note = ""
-    wanted = ratio
-    for _ in range(GAP_STEPS):
+def share_out(works, target, lowest, results, height, slack):
+    """Reduces every mesh to its share of the limit, moving triangles between meshes until the total fits."""
+    goal = target * 0.995
+    for _ in range(8):
+        share = shares(works, goal, lambda w: lowest[id(w)])
+        changed = limited = False
+        for w in works:
+            ratio = share[id(w)]
+            old = results.get(id(w))
+            if old and abs(old["ratio"] - ratio) < 0.001:
+                continue
+            changed = True
+            if old and old["object"] is not None:
+                discard(old["object"])
+            results[id(w)] = settle(w, ratio, height, slack)
+            if results[id(w)]["ratio"] > ratio + 0.003:
+                lowest[id(w)] = results[id(w)]["ratio"]      # its checks don't allow less
+                limited = True
+        total = sum(r["triangles"] for r in results.values())
+        if total <= target or not changed:
+            break
+        # A mesh that found its lower limit is dealt with by the next round's shares. Only when nothing was limited is
+        # the rest a matter of meshes ending a little over their share: then ask for a little less.
+        if not limited:
+            goal -= total - target * 0.99
+    return total
+
+
+def settle(w, ratio, height, slack):
+    """The wanted share if it passes every check, or the smallest one found above it that does."""
+    if ratio >= 0.97 or len(w.tri) <= MIN_TRIANGLES:
+        return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": ""}
+    wanted, note = ratio, ""
+    w.frozen[:] = False
+    for attempt in range(REPAIRS * 4):
+        select_free(w)
+        # Kept spots eat into the share; leave the rest of the mesh at least something to be made of.
+        least = 1 - w.free_share * 0.97
+        if ratio < least:
+            ratio = least
         if ratio >= 0.97:
             break
         ob = reduce_to(w, ratio)
-        problem, gap = check(w, ob, height)
-        if problem is None:
-            return {"object": ob, "ratio": ratio, "triangles": triangles(ob), "gap": gap, "note": note}
+        bad, gap, why = check(w, ob, height, slack)
+        if not bad.any():
+            return {"object": ob, "ratio": ratio, "triangles": triangles(ob), "gap": gap,
+                    "note": note if ratio > wanted + 0.003 else ""}
         discard(ob)
-        note = f"kept more than its share: at {ratio:.0%}, {problem}"
-        ratio += (1 - ratio) * 0.35
-    if wanted >= 0.97:
-        note = ""
-    return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": note}
+        note = f"kept {ratio:.0%} instead of its {wanted:.0%} share ({why})"
+        before = w.frozen.copy()
+        w.frozen[w.tri[bad[w.tri].any(axis=1)].ravel()] = True
+        stuck = attempt % REPAIRS == REPAIRS - 1 or (w.frozen == before).all()
+        if stuck or w.frozen.mean() > MOST_KEPT:
+            # Trouble all over: this mesh can't go this low. Start afresh, a little higher.
+            w.frozen[:] = False
+            ratio = min(1.0, ratio * 1.15 + 0.005)
+    return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": "left as it was: " + note}
 
 
 if __name__ == "__main__":
