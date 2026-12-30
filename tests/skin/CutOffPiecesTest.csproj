@@ -1,2 +1,2 @@
 <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><LangVersion>9.0</LangVersion><NoWarn>NU1701;CS1701;CS1702</NoWarn></PropertyGroup>
-<ItemGroup><PackageReference Include="Unity3D.SDK" Version="2021.1.14.1"/><Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/CutOffPieces.cs"/></ItemGroup></Project>
+<ItemGroup><PackageReference Include="Unity3D.SDK" Version="2021.1.14.1"/><Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/CutOffPieces.cs"/><Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/SkinCover.cs"/></ItemGroup></Project>

@@ -178,14 +178,14 @@ namespace Miffin.AvatarAssembler
             return Mathf.Clamp(top - root.transform.position.y, 0.3f, 10f);
         }
 
-        private static string BoneName(GameObject root, HumanBodyBones wanted)
+        internal static string BoneName(GameObject root, HumanBodyBones wanted)
         {
             var animator = root.GetComponent<Animator>();
             var bone = animator != null && animator.avatar != null && animator.avatar.isHuman ? animator.GetBoneTransform(wanted) : null;
             return bone != null ? bone.name : null;
         }
 
-        private static bool IsUnder(Transform t, string name)
+        internal static bool IsUnder(Transform t, string name)
         {
             for (; t != null; t = t.parent)
                 if (t.name == name) return true;

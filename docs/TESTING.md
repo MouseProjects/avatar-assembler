@@ -48,6 +48,6 @@ nothing below has been clicked through in a real editor yet.
 - Packages whose type or base was guessed wrong, with their file names, so the rules improve.
 - Whether the suggested prefab was the right one.
 
-## Leftover skin inside shoes
+## Skin under clothes
 
-`dotnet run` in `tests/skin` checks, without Unity, which cut-off bits of skin are dropped (closed shoes) and which stay (open toes, sandals). Needs the .NET 8 SDK.
+`dotnet run` in `tests/skin` checks, without Unity, which cut-off bits of skin are dropped (closed shoes) and which stay (open toes, sandals), and that skin is cut under tights but not around a bow or a gap. Needs the .NET 8 SDK.

@@ -23,6 +23,34 @@ static class T {
     for (int t=0;t<d.Length;t++) if (d[t] && (!keep[t]||(t<foot?Mid(t).z<0.1f:t<nail))) throw new Exception("dropped the wrong triangle");
     Console.Write($"[{keep.Take(foot).Count(k=>k)} kept, {w.ElapsedMilliseconds} ms] "); if (d.Any(x=>x) && !d.Skip(nail).All(x=>x)) throw new Exception("the nail stayed"); return d.Count(x=>x);
   }
+  // An upright tube (a leg or its tights) from bottom to top; hole leaves triangles out.
+  static Vector3[] Tube(float r, float bottom, float top, int n, Func<Vector3,bool> hole=null) {
+    var c=new List<Vector3>(); Vector3 P(int i,int j)=>new Vector3((float)(r*Math.Cos(2*Math.PI*i/n)),bottom+(top-bottom)*j/n,(float)(r*Math.Sin(2*Math.PI*i/n)));
+    for(int i=0;i<n;i++) for(int j=0;j<n;j++) foreach(var t in new[]{new[]{P(i,j),P(i+1,j),P(i,j+1)},new[]{P(i,j+1),P(i+1,j),P(i+1,j+1)}})
+      if(hole==null||!hole((t[0]+t[1]+t[2])/3)) c.AddRange(t);
+    return c.ToArray();
+  }
+  // A closed, flattened ball lying on the leg at x = +r.
+  static Vector3[] Bow(float wide, float gap) { var p=new List<Vector3>(); var t=new List<int>(); Ball(new Vector3(0.08f+gap+0.004f,0.5f,0), new Vector3(0.004f,wide/2,wide/2), 24, p, t); return t.Select(i=>p[i]).ToArray(); }
+  static bool At(SkinCover c, float y, float z=0) { var x=(float)Math.Sqrt(0.08*0.08-z*z); var p=new Vector3(x,y,z); return c.Hides(p,p-new Vector3(0,y,0)==Vector3.zero?Vector3.right:new Vector3(x,0,z)/0.08f); }
+  static void Covers(Action<string,bool,bool> check) {
+    const float reach=0.0074f;                                  // Kaguya's: 6 mm at 1.4 m
+    var tights=new SkinCover(Tube(0.082f,0.2f,0.8f,90),reach);
+    check("under tights",At(tights,0.5f),true);
+    check("2 cm above the tights",At(tights,0.82f),false);
+    check("3 mm below their top",At(tights,0.797f),false);
+    check("4 cm below their top",At(tights,0.76f),true);
+    check("skin 1 mm through the tights",new SkinCover(Tube(0.079f,0.2f,0.8f,90),reach).Hides(new Vector3(0.08f,0.5f,0),Vector3.right),true);
+    var bow=new SkinCover(Bow(0.026f,0.002f),reach);
+    foreach(var z in new[]{0f,0.006f,0.012f,0.016f}) check($"bow, {z*1000} mm off its middle",At(bow,0.5f,z),false);
+    var torn=new SkinCover(Tube(0.082f,0.2f,0.8f,90,m=>m.x>0&&Math.Abs(m.z)<0.006f&&Math.Abs(m.y-0.5f)<0.01f),reach);
+    check("under a gap in the cloth",At(torn,0.5f),false);
+    check("beside the gap",At(torn,0.5f,0.01f),false);
+    check("far from the gap",At(torn,0.6f),true);
+    var w=System.Diagnostics.Stopwatch.StartNew(); var boot=new SkinCover(Tube(0.082f,0.2f,0.8f,155),reach); var ready=w.ElapsedMilliseconds;
+    System.Threading.Tasks.Parallel.For(0,15000,i=>{ var a=i*0.01; var n=new Vector3((float)Math.Cos(a),0,(float)Math.Sin(a)); boot.Hides(n*0.08f+Vector3.up*(0.25f+0.5f*i/15000),n); });
+    Console.WriteLine($"48,050 cloth triangles: ready in {ready} ms, 15,000 points in {w.ElapsedMilliseconds-ready} ms");
+  }
   static void Main(){
     int bad=0; void Check(string n,int got,bool some){ Console.WriteLine($"{n}: {got} dropped {( (got>0)==some?"ok":"WRONG")}"); if((got>0)!=some) bad++; }
     Check("closed shoe", Run(m=>true,true), true);
@@ -32,6 +60,7 @@ static class T {
     Check("sandal sole only", Run(m=>m.y<0.03f,true), false);
     Check("no clothes", Run(m=>false,true), false);
     Check("nothing deleted", Run(m=>true,false), false);
+    Covers((n,got,want)=>{ Console.WriteLine($"{n}: {(got?"hidden":"stays")} {(got==want?"ok":"WRONG")}"); if(got!=want) bad++; });
     Environment.Exit(bad);
   }
 }
