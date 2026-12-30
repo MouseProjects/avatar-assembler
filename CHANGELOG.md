@@ -14,7 +14,7 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   Props are still cut first, and the imported avatar is still never changed.
 - Feet and stockings are kept just under the shoes that cover them, so they don't poke through.
 - Skin that clothes delete anyway, such as feet in shoes, is taken out before reducing, so its triangles go to visible parts.
-- Hair strands no longer turn into dark streaks: large triangles are also checked for how they catch the light.
+- Hair strands no longer turn into dark streaks: large triangles in hair are also checked for how they catch the light.
 - Thin lines and marks on a face, such as a drawn mouth line, are kept in every rank.
 - The points that open the mouth and close the eyes furthest stay exactly where they were, at every rank.
 - A Blender on the PC is used when it is 5.2 or newer. Without one, the build downloads Blender once from blender.org

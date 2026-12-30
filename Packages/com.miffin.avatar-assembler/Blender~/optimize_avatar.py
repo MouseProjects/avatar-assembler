@@ -218,7 +218,7 @@ def seam_points(tri, spot):
 
 def prepare(info, s):
     w = Work()
-    w.info, w.source = info, s
+    w.info, w.source, w.hair = info, s, False
     w.triangles = len(s.tris)
     label, tri, good, twins = weld(s)
     points = int(label.max()) + 1
@@ -279,6 +279,18 @@ def face_share(w):
 def talking(w):
     """The blend shapes that open the mouth."""
     return [i for i, f in enumerate(w.info.get("shapeFrames", [])) if VISEME.search(f.get("shape", "")) and len(w.source.shapes[i][0])]
+
+
+def is_hair(works):
+    """The meshes to treat as hair, whatever they are called: carried by the head, not the face, and not much smaller
+    than the biggest of those (ears and hats are)."""
+    on_head = [w for w in works if len(w.tri) and w.source.bone_index is not None and w.info.get("faceBones")
+               and face_share(w).mean() > 0.5]
+    if len(on_head) == len(works):
+        return []                        # the head isn't known: every bone counts as one of its own
+    on_head = [w for w in on_head if not w.info["prop"] and not any(
+        (VISEME.search(f.get("shape", "")) or BLINK.search(f.get("shape", ""))) for f in w.info.get("shapeFrames", []))]
+    return [w for w in on_head if w.triangles * 2 >= max(o.triangles for o in on_head)]
 
 
 def thin_pieces(w, height):
@@ -923,7 +935,7 @@ def check(w, ob, height, slack):
                 bad[w.tri[old_faces[old_tree.find_nearest(Vector(p))[2]]]] = True
             why["a texture edge slid"] = why.get("a texture edge slid", 0) + 1
 
-    if check_shading(w, ob, pos, tri, island, unit, bad):
+    if w.hair and check_shading(w, ob, pos, tri, island, unit, bad):
         why["the light changed"] = 1
     if me.shape_keys and talking(w) and check_mouth(w, ob, tri, island, unit, slack, bad):
         why["the open mouth changed"] = 1
@@ -1151,6 +1163,9 @@ def main(job_path):
         w = keep_lines(prepare(info, read_surface(info, folder)), height)
         works.append(w)
     lock_shared_edges(works, height)
+    # On a pleated skirt or a tail this costs thousands of triangles for a difference nobody sees.
+    for w in is_hair(works):
+        w.hair = True
     lowest = {}
     for w in works:
         w.bonus, w.slack = 1.0, 1.0
