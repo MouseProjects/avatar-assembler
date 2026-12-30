@@ -19,6 +19,15 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   left out first; replacement parts count as the avatar itself.
 - Ears and tails without an armature now follow the head or hips. One not made for the avatar is put near the right
   spot, and the report asks you to check it.
+- **Shader looks.** Next to the shader there is now a **Look**. The looks are the presets the shader's own authors ship
+  with it: Anime, Illustration, Soft with outlines and Standard for lilToon; lilToon style, QuickToon, QuickCel,
+  QuickFlat and QuickWrap for Poiyomi Toon and Pro. The default is **As the creators made it**, which changes nothing.
+  - A look goes on copies of each scene's materials (`Materials_Look`), never on the imported ones, so it can be
+    changed on any later build without unlocking the shader.
+  - Textures, tints, normal maps, emission and transparency are kept. Eyes, brows, lashes and the mouth are left alone.
+- **Poiyomi Pro** has its own entry in the Shader list. It is a paid shader and is not included: picking it asks for the
+  folder with your own copy, and the newest Poiyomi Pro .unitypackage in that folder is used. A Pro package that was
+  already in Settings is moved over by itself.
 
 ### Fixed
 - Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.

@@ -29,10 +29,12 @@ param(
     # Installs Unity Hub (if missing) and the Unity version VRChat uses. -Platforms vrchat-pc,vrchat-quest
     [switch]$InstallUnity,
     [string]$Platforms = 'vrchat-pc',
-    # The project's one shader: poiyomi-toon, liltoon, or the path of a shader .unitypackage.
+    # The project's one shader: poiyomi-toon, liltoon, poiyomi-pro (from the folder in Settings), or the path of a shader .unitypackage.
     [string]$Shader,
     # When the project already has another shader: remove it and convert every material to the new one.
     [switch]$ReplaceShader,
+    # The look put on the scenes' material copies (a key of $ShaderPresets in Core.ps1). Default: as the creators made it.
+    [string]$ShaderPreset = '',
     # Keep texture sizes as they are (by default main textures are capped at 1024 and the rest at 256).
     [switch]$NoTextureLimits,
     # Which scenes to build, comma separated (Excellent,Good,Medium,Poor,Full). Empty means all.
@@ -69,7 +71,7 @@ if ($Run) {
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
         $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent) @(if ($Ranks) { $Ranks -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } }) `
-            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } }) `
+            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } }) -shaderPreset $ShaderPreset `
             -partsFile $Parts
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
@@ -305,8 +307,9 @@ function New-Btn($parent, [string]$text, [int]$x, [int]$y, [int]$w, [int]$h = 30
     return $b
 }
 
-function Select-Folder([string]$start) {
+function Select-Folder([string]$start, [string]$description = '') {
     $d = New-Object System.Windows.Forms.FolderBrowserDialog
+    if ($description) { $d.Description = $description }
     if ($start -and (Test-Path $start)) { $d.SelectedPath = $start }
     if ($d.ShowDialog() -eq 'OK') { return $d.SelectedPath }
     return $null
@@ -314,6 +317,19 @@ function Select-Folder([string]$start) {
 
 function Show-Message([string]$text, [string]$buttons = 'OK') {
     [System.Windows.Forms.MessageBox]::Show($text, $AppName, $buttons)
+}
+
+# Asks for the folder with the person's own Poiyomi Pro package and remembers it. $false when they cancel.
+function Select-PoiyomiProFolder {
+    while ($true) {
+        $r = Select-Folder ([string]$settings.poiyomiProFolder) 'Poiyomi Pro is a paid shader. Choose the folder with your own Poiyomi Pro .unitypackage (subfolders are searched too).'
+        if (-not $r) { return $false }
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+        $pro = Find-PoiyomiPro $r
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default
+        if ($pro) { $settings.poiyomiProFolder = $r; Save-Settings; return $true }
+        if ((Show-Message "There is no Poiyomi Pro .unitypackage in that folder:`r`n$r`r`n`r`nIf your download is a .zip, extract it first. Choose another folder?" 'OKCancel') -ne 'OK') { return $false }
+    }
 }
 
 # ---------------------------------------------------------------- Unity install worker (used by setup and settings)
@@ -435,7 +451,7 @@ function Show-SetupWizard {
     $pBox = New-Box $c $settings.projectsFolder 16 72 540
     $pBrowse = New-Btn $c 'Browse…' 564 70 100
     $pBrowse.Add_Click({ $r = Select-Folder $pBox.Text; if ($r) { $pBox.Text = $r } })
-    New-Text $c 'Paid shaders you own (optional, e.g. Poiyomi Pro .unitypackage). Poiyomi Toon and lilToon are built in.' 16 112 'muted' 640 | Out-Null
+    New-Text $c 'Other paid shaders you own (optional). For Poiyomi Pro, pick it as the shader and choose its folder.' 16 112 'muted' 640 | Out-Null
     $sBox = New-Object System.Windows.Forms.ListBox; $sBox.Location = New-Object System.Drawing.Point(16, 136); $sBox.Size = New-Object System.Drawing.Size(540, 110)
     foreach ($s in @($settings.shaderPaths)) { if ($s) { [void]$sBox.Items.Add($s) } }
     $c.Controls.Add($sBox)
@@ -452,8 +468,12 @@ function Show-SetupWizard {
     New-Text $c 'Default shader for new projects (you pick one per project on the main window)' 16 318 'muted' | Out-Null
     $defShader = New-Object System.Windows.Forms.ComboBox; $defShader.DropDownStyle = 'DropDownList'
     $defShader.Location = New-Object System.Drawing.Point(16, 338); $defShader.Width = 300
-    foreach ($k in $FreeShaders.Keys) { [void]$defShader.Items.Add($FreeShaders[$k].Label) }
-    $defShader.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($FreeShaders.Keys), [string]$settings.defaultShader))
+    $defChoices = @($FreeShaders.Keys) + $PoiyomiPro
+    foreach ($k in $defChoices) { [void]$defShader.Items.Add((Get-ShaderLabel $k)) }
+    $defShader.SelectedIndex = [Math]::Max(0, [array]::IndexOf($defChoices, [string]$settings.defaultShader))
+    $defShader.Add_SelectionChangeCommitted({
+        if ($defChoices[$defShader.SelectedIndex] -eq $PoiyomiPro -and -not (Select-PoiyomiProFolder)) { $defShader.SelectedIndex = 0 }
+    })
     $c.Controls.Add($defShader)
 
     # 5. Updates
@@ -482,7 +502,7 @@ function Show-SetupWizard {
         $settings.shaderPaths = @($sBox.Items | ForEach-Object { [string]$_ })
         $settings.autoUpdate = $upd.Checked
         $settings.addToVcc = $vccChk.Checked
-        $settings.defaultShader = @($FreeShaders.Keys)[$defShader.SelectedIndex]
+        $settings.defaultShader = $defChoices[$defShader.SelectedIndex]
         $settings.setupDone = $true
         Save-Settings
         $f.DialogResult = 'OK'; $f.Close()
@@ -672,19 +692,27 @@ $info = New-Text $card '' 390 104 'muted' ($W - 406)
 
 # Outfits card
 # Shader card: the project's one toon shader, locked once the project is built.
-$cardS = New-Card $body 'Shader' 20 178 $W 92
-New-Text $cardS 'Every material in the project is converted to this shader. Add paid shaders (such as Poiyomi Pro) in Settings.' 16 40 'muted' ($W - 32) | Out-Null
+$cardS = New-Card $body 'Shader' 20 178 $W 154
+New-Text $cardS 'Every material in the project is converted to this shader. Poiyomi Pro is paid: you choose the folder with your own copy.' 16 40 'muted' ($W - 32) | Out-Null
 $shaderBox = New-Object System.Windows.Forms.ComboBox
-$shaderBox.DropDownStyle = 'DropDownList'; $shaderBox.Location = New-Object System.Drawing.Point(16, 58); $shaderBox.Width = 420
+$shaderBox.DropDownStyle = 'DropDownList'; $shaderBox.Location = New-Object System.Drawing.Point(16, 62); $shaderBox.Width = 420
 $cardS.Controls.Add($shaderBox)
 $lockBtn = New-Object System.Windows.Forms.Button
-$lockBtn.Location = New-Object System.Drawing.Point(444, 56); $lockBtn.Size = New-Object System.Drawing.Size(34, 27)
+$lockBtn.Location = New-Object System.Drawing.Point(444, 60); $lockBtn.Size = New-Object System.Drawing.Size(34, 27)
 $lockBtn.FlatStyle = 'Flat'; $lockBtn.FlatAppearance.BorderSize = 0; $lockBtn.Tag = 'lock'; $lockBtn.Cursor = [System.Windows.Forms.Cursors]::Hand
 $lockBtn.Font = New-Object System.Drawing.Font('Segoe UI Emoji', 11)
 $cardS.Controls.Add($lockBtn)
-$lockNote = New-Text $cardS '' 488 62 'muted' ($W - 504)
+$lockNote = New-Text $cardS '' 488 66 'muted' ($W - 504)
 $tip = New-Object System.Windows.Forms.ToolTip
-$card2 = New-Card $body 'Outfits' 20 282 $W 282
+# The look: presets the shader's authors ship with it, put on each scene's own material copies.
+New-Text $cardS 'Look' 16 98 'text' | Out-Null
+$lookBox = New-Object System.Windows.Forms.ComboBox
+$lookBox.DropDownStyle = 'DropDownList'; $lookBox.Location = New-Object System.Drawing.Point(60, 94); $lookBox.Width = 376
+$cardS.Controls.Add($lookBox)
+New-Text $cardS 'The shader''s own presets. Eyes and textures stay as they are.' 444 98 'muted' ($W - 460) | Out-Null
+$proNote = New-Text $cardS '' 16 128 'muted' ($W - 180)
+$proBtn = New-Btn $cardS 'Change folder…' ($W - 148) 122 132 27; $proBtn.Anchor = 'Top,Right'
+$card2 = New-Card $body 'Outfits' 20 344 $W 282
 New-Text $card2 'Outfit for the Excellent and Good scenes (worn all the time there; the base''s own clothes are removed), or All outfits' 16 44 'muted' | Out-Null
 $outfitBox = New-Object System.Windows.Forms.ComboBox
 $outfitBox.DropDownStyle = 'DropDownList'; $outfitBox.Location = New-Object System.Drawing.Point(16, 66); $outfitBox.Width = $W - 32; $outfitBox.Anchor = 'Top,Left,Right'
@@ -752,7 +780,7 @@ $partNote = New-Text $cardP 'Side by side: worn next to the avatar''s own, with 
 $partNote2 = New-Text $cardP 'Both go in every ticked rank. Full scene only: a menu toggle in the Full scene. The imported avatar is never changed.' 16 369 'muted' ($W - 32)
 
 # Performance ranks card: which scenes to make.
-$cardR = New-Card $body 'Performance ranks' 20 576 $W 118
+$cardR = New-Card $body 'Performance ranks' 20 638 $W 118
 New-Text $cardR 'A scene is made for each ticked rank. Ranked scenes drop whatever they need to reach that rank; Full keeps everything.' 16 42 'muted' ($W - 32) | Out-Null
 $comboNote = New-Text $cardR 'Combined outfits get a scene per ticked rank too. Hidden outfits still count, so they may fall a little short.' 16 92 'muted' ($W - 32)
 $comboNote.Visible = $false
@@ -772,7 +800,7 @@ foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
 }
 
 # VRM card: VRM files for apps outside VRChat. VRM has no menus, so each outfit becomes its own file.
-$cardV = New-Card $body 'VRM export' 20 706 $W 100
+$cardV = New-Card $body 'VRM export' 20 768 $W 100
 New-Text $cardV 'Make a .vrm for each outfit (and the base''s own clothes), with MToon materials, expressions and spring bones. Saved in the project''s VRM Exports folder.' 16 42 'muted' ($W - 32) | Out-Null
 $vrmBoxes = [ordered]@{}
 $vx = 16
@@ -792,13 +820,13 @@ foreach ($app in $VrmAppInfo.Keys) {
 $vrmNote = New-Text $cardV 'Author name and the companion app''s VRM version are in Settings.' ($vx + 20) 70 'muted' ($W - $vx - 36)
 
 # Build row
-$buildBtn = New-Btn $body 'Build avatar project' 20 818 220 44 'primary'
+$buildBtn = New-Btn $body 'Build avatar project' 20 880 220 44 'primary'
 $buildBtn.Font = $FontCard
-$openBtn = New-Btn $body 'Open in Unity' 250 818 160 44
+$openBtn = New-Btn $body 'Open in Unity' 250 880 160 44
 $openBtn.Enabled = $false
 
 # Progress card
-$card3 = New-Card $body 'Progress' 20 876 $W 330
+$card3 = New-Card $body 'Progress' 20 938 $W 330
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($progress)
@@ -945,10 +973,10 @@ $script:shaderUnlocked = $false
 $script:replaceShader = $false
 function Update-ShaderList {
     $keep = Get-SelectedShader
-    $script:shaderChoices = @($FreeShaders.Keys) + @($settings.shaderPaths | Where-Object { $_ -and $_ -match '\.unitypackage$' })
+    $script:shaderChoices = @($FreeShaders.Keys) + $PoiyomiPro + @($settings.shaderPaths | Where-Object { $_ -and $_ -match '\.unitypackage$' })
     $shaderBox.Items.Clear()
     foreach ($c in $script:shaderChoices) {
-        [void]$shaderBox.Items.Add($(if ($FreeShaders.Contains($c)) { $FreeShaders[$c].Label } else { "$(Get-ShaderLabel $c)  (from Settings)" }))
+        [void]$shaderBox.Items.Add($(if ($FreeShaders.Contains($c) -or $c -eq $PoiyomiPro) { Get-ShaderLabel $c } else { "$(Get-ShaderLabel $c)  (from Settings)" }))
     }
     Set-SelectedShader $(if ($keep) { $keep } elseif ($settings.defaultShader) { $settings.defaultShader } else { 'poiyomi-toon' })
 }
@@ -960,7 +988,28 @@ function Set-SelectedShader([string]$choice) {
         $script:shaderChoices += $choice; [void]$shaderBox.Items.Add("$(Get-ShaderLabel $choice)  (no longer in Settings)"); $i = $script:shaderChoices.Count - 1
     }
     $shaderBox.SelectedIndex = [Math]::Max(0, $i)
+    $script:lastShader = Get-SelectedShader
+    Update-LookList
 }
+# The looks for the picked shader, and the Poiyomi Pro folder when that is the shader.
+$script:lookKeys = @()
+function Update-LookList {
+    $choice = Get-SelectedShader
+    $family = Get-ShaderFamily $choice
+    $looks = if ($family) { $ShaderPresets[$family] } else { [ordered]@{ original = 'As the creators made it' } }
+    $script:lookKeys = @($looks.Keys)
+    $lookBox.Items.Clear()
+    foreach ($k in $script:lookKeys) { [void]$lookBox.Items.Add($looks[$k]) }
+    # An existing project keeps the look it was last built with.
+    $proj = Get-ProjectShader (Get-CurrentProjectDir)
+    $want = if ($proj -and $proj.preset -and $proj.choice -eq $choice) { [string]$proj.preset } elseif ($family) { [string]$settings.shaderPresets[$family] } else { 'original' }
+    $lookBox.SelectedIndex = [Math]::Max(0, [array]::IndexOf($script:lookKeys, $want))
+    $lookBox.Enabled = $script:lookKeys.Count -gt 1
+    $pro = $choice -eq $PoiyomiPro
+    $proNote.Visible = $pro; $proBtn.Visible = $pro
+    $proNote.Text = "Poiyomi Pro folder: $(if ($settings.poiyomiProFolder) { $settings.poiyomiProFolder } else { 'not chosen yet' })"
+}
+function Get-SelectedLook { if ($lookBox.SelectedIndex -ge 0) { $script:lookKeys[$lookBox.SelectedIndex] } else { 'original' } }
 function Get-CurrentProjectDir { Join-Path $settings.projectsFolder $(if ($nameBox.Text) { $nameBox.Text } else { 'x' }) }
 # Locked (red) when the project already exists with a shader; unlocked (green) for new projects or after unlocking.
 function Update-ShaderLock {
@@ -973,6 +1022,7 @@ function Update-ShaderLock {
         $tip.SetToolTip($lockBtn, 'Locked. Click to change the shader of this project.')
     } else {
         $shaderBox.Enabled = $true
+        Update-LookList
         $lockBtn.Text = [string][char]::ConvertFromUtf32(0x1F513); $lockBtn.BackColor = [System.Drawing.Color]::FromArgb(40, 160, 80)
         $lockNote.Text = if ($proj) { "Unlocked. " + $(if ($script:replaceShader) { "The old shader ($($proj.label)) will be removed and every material converted." } else { "The old shader ($($proj.label)) stays as well." }) } else { 'New project: pick any shader. It locks after the first build.' }
         $tip.SetToolTip($lockBtn, $(if ($proj) { 'Unlocked. Click to lock it again.' } else { 'Unlocked for a new project.' }))
@@ -992,6 +1042,20 @@ $lockBtn.Add_Click({
     $script:replaceShader = ($answer -eq 'Yes')
     $script:shaderUnlocked = $true
     Update-ShaderLock
+})
+# Only when the person picks: Poiyomi Pro asks for its folder, and cancelling goes back to the shader before it.
+$shaderBox.Add_SelectionChangeCommitted({
+    if ((Get-SelectedShader) -eq $PoiyomiPro -and -not (Find-PoiyomiPro $settings.poiyomiProFolder) -and -not (Select-PoiyomiProFolder)) {
+        Set-SelectedShader $(if ($script:lastShader -and $script:lastShader -ne $PoiyomiPro) { $script:lastShader } else { 'poiyomi-toon' })
+        return
+    }
+    $script:lastShader = Get-SelectedShader
+    Update-LookList
+})
+$proBtn.Add_Click({ if (Select-PoiyomiProFolder) { Update-LookList } })
+$lookBox.Add_SelectionChangeCommitted({
+    $family = Get-ShaderFamily (Get-SelectedShader)
+    if ($family) { $settings.shaderPresets[$family] = Get-SelectedLook; Save-Settings }
 })
 $shaderBox.Add_SelectedIndexChanged({
     if ($shaderBox.Enabled -and -not (Get-ProjectShader (Get-CurrentProjectDir))) { $settings.defaultShader = Get-SelectedShader; Save-Settings }
@@ -1135,6 +1199,11 @@ $buildBtn.Add_Click({
     # VRM only: the Full scene is still made, as the VRChat version of the same avatar.
     if ($ranks.Count -eq 0) { $ranks = @('Full') }
 
+    if ((Get-SelectedShader) -eq $PoiyomiPro -and -not (Find-PoiyomiPro $settings.poiyomiProFolder)) {
+        if (-not (Select-PoiyomiProFolder)) { return }
+        $proNote.Text = "Poiyomi Pro folder: $($settings.poiyomiProFolder)"
+    }
+
     $name = if ($nameBox.Text) { $nameBox.Text } else { (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
     $script:lastProject = Join-Path $settings.projectsFolder $name
     $script:logFile = Join-Path $env:TEMP ("Mouseembler-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
@@ -1147,6 +1216,7 @@ $buildBtn.Add_Click({
     $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$ScriptPath`"", '-Run',
         '-Assets', "`"$($assetsBox.Text)`"", '-ProjectsFolder', "`"$($settings.projectsFolder)`"", '-ProjectName', "`"$name`"", '-UnityPath', "`"$u`"")
     $argsList += '-Shader'; $argsList += "`"$(Get-SelectedShader)`""
+    $argsList += '-ShaderPreset'; $argsList += (Get-SelectedLook)
     if ($script:replaceShader) { $argsList += '-ReplaceShader' }
     if ($outfitBox.SelectedItem -eq $allOutfitsLabel) { $argsList += '-AllOutfits' }
     elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }

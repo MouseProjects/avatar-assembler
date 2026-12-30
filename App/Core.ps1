@@ -50,6 +50,79 @@ $FreeShaders = [ordered]@{
     'liltoon'      = @{ Label = 'lilToon (free)'; Package = 'jp.lilxyzw.liltoon'; Family = 'liltoon' }
 }
 
+# Poiyomi Pro is paid, so it is never downloaded or bundled: the person points Mouseembler at the folder with their
+# own copy (settings.poiyomiProFolder), and its newest .unitypackage is imported.
+$PoiyomiPro = 'poiyomi-pro'
+
+# The looks offered next to the shader. Each one is a preset the shader's authors ship inside the shader itself;
+# keep the keys in step with ShaderPresets.cs in the Unity package.
+$ShaderPresets = @{
+    'liltoon' = [ordered]@{
+        'original'     = 'As the creators made it'
+        'lil-anime'    = 'Anime (hard shadows and outlines)'
+        'lil-illust'   = 'Illustration (soft shadows, backlight, thin outlines)'
+        'lil-outline'  = 'Soft with outlines'
+        'lil-standard' = 'Standard (soft, no outlines)'
+    }
+    'poiyomi' = [ordered]@{
+        'original' = 'As the creators made it'
+        'poi-lil'  = 'lilToon style (best match for Booth avatars)'
+        'poi-toon' = 'QuickToon (soft toon shadows)'
+        'poi-cel'  = 'QuickCel (hard anime shadows)'
+        'poi-flat' = 'QuickFlat (even, no shadows)'
+        'poi-wrap' = 'QuickWrap (soft, rounded light)'
+    }
+}
+
+# True for the path of a Poiyomi Pro package, as older versions kept it in the paid shaders list.
+function Test-PoiyomiProName([string]$path) { [IO.Path]::GetFileName($path) -match 'poi.*pro' -and $path -match '\.unitypackage$' }
+
+# True when a .unitypackage (a gzipped tar) holds a Poiyomi Pro shader. Reads only as far as it needs to.
+function Test-PoiyomiProPackage([string]$file) {
+    $fs = $null; $gz = $null
+    try {
+        $fs = [IO.File]::OpenRead($file)
+        $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
+        $buf = New-Object byte[] 65536
+        $read = {
+            param([int]$count)
+            $got = 0
+            while ($got -lt $count) { $n = $gz.Read($buf, $got, $count - $got); if ($n -le 0) { break }; $got += $n }
+            $got
+        }
+        while ((& $read 512) -eq 512 -and $buf[0] -ne 0) {
+            $name = [Text.Encoding]::ASCII.GetString($buf, 0, 100).Split([char]0)[0]
+            $size = [Convert]::ToInt64(([Text.Encoding]::ASCII.GetString($buf, 124, 12).Trim([char]0, ' ')), 8)
+            $left = [long]([Math]::Ceiling($size / 512) * 512)
+            if ($name -match '(^|/)pathname$' -and $left -gt 0 -and $left -le $buf.Length) {
+                if ((& $read $left) -ne $left) { return $false }
+                $path = [Text.Encoding]::UTF8.GetString($buf, 0, $size).Split("`n")[0]
+                if ($path -match '(^|/)Poiyomi Pro[^/]*\.shader\s*$') { return $true }
+                continue
+            }
+            while ($left -gt 0) {
+                $want = [int][Math]::Min($left, $buf.Length)
+                if ((& $read $want) -ne $want) { return $false }
+                $left -= $want
+            }
+        }
+        return $false
+    } catch { return $false }
+    finally { if ($gz) { $gz.Dispose() }; if ($fs) { $fs.Dispose() } }
+}
+
+# The newest Poiyomi Pro .unitypackage in a folder (subfolders included), or $null.
+function Find-PoiyomiPro([string]$folder) {
+    if (-not $folder -or -not (Test-Path -LiteralPath $folder -PathType Container)) { return $null }
+    $files = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Filter *.unitypackage -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match 'poi' -and $_.Name -notmatch 'toon' } |
+        Sort-Object @{ Descending = $true; Expression = {
+            $v = [regex]::Match($_.BaseName, '\d+(\.\d+){1,3}')
+            if ($v.Success) { [version]$v.Value } else { [version]'0.0' } } }, @{ Descending = $true; Expression = { $_.LastWriteTimeUtc } })
+    foreach ($f in $files) { if (Test-PoiyomiProPackage $f.FullName) { return $f.FullName } }
+    return $null
+}
+
 function Get-ShaderFamily([string]$choice) {
     if ($FreeShaders.Contains($choice)) { return $FreeShaders[$choice].Family }
     $n = [IO.Path]::GetFileName($choice).ToLowerInvariant()
@@ -60,6 +133,7 @@ function Get-ShaderFamily([string]$choice) {
 
 function Get-ShaderLabel([string]$choice) {
     if ($FreeShaders.Contains($choice)) { return $FreeShaders[$choice].Label }
+    if ($choice -eq $PoiyomiPro) { return 'Poiyomi Pro (paid, your own copy)' }
     return [IO.Path]::GetFileNameWithoutExtension($choice)
 }
 
@@ -86,7 +160,10 @@ function Remove-ShaderFolders([string]$projectDir, [string]$family) {
 function Get-ProjectShader([string]$projectDir) {
     $file = Join-Path $projectDir 'AvatarAssembler\shader.json'
     if (-not (Test-Path $file)) { return $null }
-    try { return (Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json) } catch { return $null }
+    try { $p = Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json } catch { return $null }
+    # Projects built before Poiyomi Pro had its own entry stored the package's path.
+    if ($p -and (Test-PoiyomiProName ([string]$p.choice))) { $p.choice = $PoiyomiPro }
+    return $p
 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -102,6 +179,7 @@ function Get-AppSettings {
         assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
         packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'; textureLimits = $true
+        poiyomiProFolder = ''; shaderPresets = @{}
         ranks = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
         extraPartPaths = @()
         vrmApps = @(); vrmCompanionVersion = '1.0'; vrmAuthor = ''
@@ -118,6 +196,17 @@ function Get-AppSettings {
     if ($s.packageVersions) { foreach ($p in $s.packageVersions.PSObject.Properties) { if ($p.Name -notin 'Keys', 'Values', 'Count', 'IsReadOnly', 'IsFixedSize', 'SyncRoot', 'IsSynchronized') { $pins[$p.Name] = [string]$p.Value } } }
     if ($s.packageVersions -is [hashtable]) { $pins = $s.packageVersions }
     $s.packageVersions = $pins
+    # The look last picked for each shader family.
+    $looks = @{}
+    foreach ($fam in $ShaderPresets.Keys) { $looks[$fam] = if ($s.shaderPresets.$fam) { [string]$s.shaderPresets.$fam } else { 'original' } }
+    $s.shaderPresets = $looks
+    # Older versions listed the Poiyomi Pro package under the paid shaders.
+    $oldPro = @($s.shaderPaths | Where-Object { $_ -and (Test-PoiyomiProName $_) })
+    if ($oldPro.Count) {
+        if (-not $s.poiyomiProFolder) { $s.poiyomiProFolder = [IO.Path]::GetDirectoryName($oldPro[0]) }
+        $s.shaderPaths = @($s.shaderPaths | Where-Object { $_ -and -not (Test-PoiyomiProName $_) })
+        if (Test-PoiyomiProName ([string]$s.defaultShader)) { $s.defaultShader = $PoiyomiPro }
+    }
     # The installer's "check for updates" tick, until the person changes it in the app.
     if (-not (Test-Path $SettingsFile)) {
         try { $s.autoUpdate = [bool](Get-ItemPropertyValue 'HKCU:\Software\Mouseembler' -Name AutoUpdate -ErrorAction Stop) } catch { }
@@ -523,7 +612,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
     [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
     [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true, [string[]]$ranks = @(),
-    [string[]]$vrmApps = @(), [string]$partsFile = '') {
+    [string[]]$vrmApps = @(), [string]$shaderPreset = '', [string]$partsFile = '') {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
@@ -545,8 +634,20 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     if ($shaderChoice) {
         $family = Get-ShaderFamily $shaderChoice
         if ($FreeShaders.Contains($shaderChoice)) { $roots += $FreeShaders[$shaderChoice].Package; $shaders = @() }
+        elseif ($shaderChoice -eq $PoiyomiPro) {
+            $proFolder = [string](Get-AppSettings).poiyomiProFolder
+            $pro = Find-PoiyomiPro $proFolder
+            if (-not $pro) { throw "No Poiyomi Pro .unitypackage found in '$proFolder'. Pick Poiyomi Pro again on the main window and choose the folder with your copy." }
+            $shaders = @($pro)
+            Write-Step "Poiyomi Pro package: $pro"
+        }
         else { $shaders = @($shaderChoice) }
         Write-Step "Shader: $(Get-ShaderLabel $shaderChoice)"
+        $looks = $ShaderPresets[$family]
+        if (-not $shaderPreset) { $shaderPreset = 'original' }
+        if (-not $looks) { $shaderPreset = 'original' }
+        elseif (-not $looks.Contains($shaderPreset)) { throw "'$shaderPreset' is not a look for this shader. Use one of: $(@($looks.Keys) -join ', ')" }
+        else { Write-Step "Look: $($looks[$shaderPreset])" }
         $old = Get-ProjectShader $projectDir
         if ($old -and $old.choice -ne $shaderChoice) {
             $oldIsFree = $FreeShaders.Contains([string]$old.choice)
@@ -629,6 +730,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         comboOutfits = @($comboOutfits | Where-Object { $_ })
         comboRank    = $comboRank
         shaderFamily = $family
+        shaderPreset = $shaderPreset
         removeShaderFamily = $removeFamily
         textureLimits = $textureLimits
         vrmApps      = $vrmApps
@@ -655,7 +757,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     }
     if ($shaderChoice) {
         # Locks the project to this shader in Mouseembler until the person unlocks it.
-        ([ordered]@{ choice = $shaderChoice; family = $family; label = (Get-ShaderLabel $shaderChoice) } | ConvertTo-Json) |
+        ([ordered]@{ choice = $shaderChoice; family = $family; label = (Get-ShaderLabel $shaderChoice); preset = $shaderPreset } | ConvertTo-Json) |
             Set-Content (Join-Path $aaDir 'shader.json') -Encoding utf8
     }
     if ($appSettings.addToVcc) {

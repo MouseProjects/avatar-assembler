@@ -36,6 +36,8 @@ namespace Miffin.AvatarAssembler
             public string comboRank = "Good";
             /// <summary>The project's one toon shader: "poiyomi" or "liltoon" ("" = keep the old behaviour).</summary>
             public string shaderFamily = "";
+            /// <summary>The look to put on each scene's material copies (a key of ShaderPresets; "" or "original" = none).</summary>
+            public string shaderPreset = "";
             /// <summary>A shader family to delete from the project before importing (when the shader is switched).</summary>
             public string removeShaderFamily = "";
             /// <summary>Main textures at most 1024, normal maps, masks and other textures at most 256.</summary>
@@ -351,6 +353,7 @@ namespace Miffin.AvatarAssembler
                 LibraryIndex.UseProjectLocalIndex();
                 AssemblerSettings.instance.faceTracking = config.faceTracking;
                 AssemblerSettings.instance.projectShader = config.shaderFamily ?? "";
+                AssemblerSettings.instance.shaderPreset = config.shaderPreset ?? "";
                 SetupVrchatLayers();
                 if (!string.IsNullOrEmpty(config.shaderFamily))
                 {
