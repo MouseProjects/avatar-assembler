@@ -30,7 +30,7 @@ IMPORTANCE = "mouseembler_importance"
 PROP_FLOOR = 0.2          # props go down to a fifth before the avatar and clothes lose anything
 DETAIL_KEEP = 2.0         # faces and hands keep about this many times the share the rest of the mesh keeps
 FAIR = 0.7                # no mesh is cut below this part of its fair share to make up for one that can't be cut
-UNDER = 0.006             # of avatar height: skin or cloth this close under another mesh counts as covered by it
+UNDER = 0.006             # of avatar height: a foot or stocking this close under a shoe counts as covered by it
 CLEAR = 0.0015            # and is kept at least this far under it
 PEAKS = 60                # points of a face kept in place because a blend shape moves them furthest
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
@@ -825,74 +825,109 @@ def main(job_path):
     log(f"Done in {report['seconds']} s: {report['triangles']:,} triangles")
 
 
-def to_world(w):
-    """The mesh's own space -> the assembled avatar, as a matrix and an offset; None when bones bend it."""
-    a = np.c_[w.pos, np.ones(len(w.pos))].astype("f8")
-    fit = np.linalg.lstsq(a, w.world.astype("f8"), rcond=None)[0]
-    off = np.abs(a @ fit - w.world).max()
-    return (fit[:3], fit[3]) if off < 0.002 * float(np.ptp(w.world, axis=0).max()) else None
+class Layer:
+    """One mesh around one foot, before and after reducing."""
+
+    def __init__(self, w, ob, bones, height):
+        s = w.source
+        self.w, self.ob, self.ok = w, ob, False
+        on = (np.isin(s.bone_index, bones) * s.bone_weight).sum(axis=1)[w.vertex] > 0.5
+        near = on[w.tri].any(axis=1)
+        if on.sum() < 20 or not near.any():
+            return
+        # The mesh's own space -> the assembled avatar. Around one foot that is the same for every point.
+        a = np.c_[w.pos[on], np.ones(on.sum())].astype("f8")
+        self.fit = np.linalg.lstsq(a, w.world[on].astype("f8"), rcond=None)[0]
+        if np.linalg.matrix_rank(a, tol=1e-6) < 4 or np.abs(a @ self.fit - w.world[on]).max() > 0.002 * height:
+            log(f"{w.info['name']}: left out of the shoe check, its foot is bent by more than one bone")
+            return
+        tri = w.tri[near]
+        n = np.cross(w.world[tri[:, 1]] - w.world[tri[:, 0]], w.world[tri[:, 2]] - w.world[tri[:, 0]])
+        own = s.normal[w.corner[near]].mean(axis=1) @ np.linalg.inv(self.fit[:3]).T
+        self.flip = -1.0 if np.einsum("ij,ij->i", n, own).sum() < 0 else 1.0
+        self.before = BVHTree.FromPolygons(w.world.tolist(), tri.tolist())
+        self.points = w.world[on]
+        if ob is None:
+            self.world, self.on, self.tri = w.world, np.flatnonzero(on), tri
+        else:
+            pos, tri = reduced_arrays(ob)
+            groups = set(np.flatnonzero(np.isin(w.bones, bones)).tolist())
+            weight = np.array([sum(g.weight for g in v.groups if g.group in groups) for v in ob.data.vertices])
+            self.world, self.on = pos @ self.fit[:3] + self.fit[3], np.flatnonzero(weight > 0.5)
+            mask = weight > 0.5
+            self.tri = tri[mask[tri].any(axis=1)]
+        self.ok = len(self.tri) > 0
+        self.renew()
+
+    def renew(self):
+        if self.ok:
+            self.after = BVHTree.FromPolygons(self.world.tolist(), self.tri.tolist())
+
+    def facing(self, p):
+        return self.before.find_nearest(p)[1] * self.flip
+
+    def depth(self, tree, p, facing, reach):
+        """How far p is outside the nearest part of this mesh that faces the same way (a shoe's lining doesn't count)."""
+        best = None
+        for at, n, _, distance in tree.find_nearest_range(p, reach):
+            n = n * self.flip
+            if n.dot(facing) > 0.2 and (best is None or distance < best[2]):
+                best = ((p - at).dot(n), n, distance)
+        # Beside the edge of a shoe is not under it.
+        return best if best and (best[2] < reach * 0.05 or abs(best[0]) > 0.7 * best[2]) else None
 
 
 def tuck(works, results, height):
-    """Feet in shoes, skin under sleeves: layers are reduced separately, so a flatter outer one can end up behind the
-    inner one. What was just under another mesh is moved back under it, by a few millimetres at most."""
+    """Feet in stockings in shoes: they are reduced separately, so a flatter shoe can end up behind the stocking. What
+    was just under it is moved back under it, by a few millimetres at most. Only around the feet: elsewhere (collars,
+    bows, hair) layers of one mesh lie so close together that moving some of them makes them cross."""
     reach, clear = UNDER * height, CLEAR * height
-    outer = []
-    for w in works:
-        if len(w.tri) == 0 or w.source.normal is None:
-            continue
-        fit = to_world(w) if len(w.pos) > 3 else None
-        ob = results[id(w)]["object"]
-        now = None
-        if ob is not None and fit is not None:
-            pos, tri = reduced_arrays(ob)
-            now = (pos @ fit[0] + fit[1], tri)
-        elif ob is None:
-            now = (w.world, w.tri)
-        if now is None:
-            continue
-        flip = 1.0
-        n = np.cross(w.world[w.tri[:, 1]] - w.world[w.tri[:, 0]], w.world[w.tri[:, 2]] - w.world[w.tri[:, 0]])
-        own = w.source.normal[w.corner].mean(axis=1) @ (np.linalg.inv(fit[0]).T if fit is not None else np.eye(3))
-        if np.einsum("ij,ij->i", n, own).sum() < 0:
-            flip = -1.0
-        outer.append((w, BVHTree.FromPolygons(w.world.tolist(), w.tri.tolist()), BVHTree.FromPolygons(now[0].tolist(), now[1].tolist()), flip, now, fit))
-    for w, _, _, _, now, fit in outer:
-        ob = results[id(w)]["object"]
-        if ob is None or fit is None:
-            continue
-        world, shift = now[0], np.zeros_like(now[0])
-        held = {tuple(p) for p in np.round(w.pos[w.locked], 6).tolist()}
-        for i, p in enumerate(world.tolist()):
-            if held and tuple(np.round(ob.data.vertices[i].co, 6).tolist()) in held:
+    for side in ("leftFoot", "rightFoot"):
+        layers = []
+        for w in works:
+            bones = w.info.get(side)
+            if bones and len(w.tri) and w.source.normal is not None and w.source.bone_index is not None:
+                layer = Layer(w, results[id(w)]["object"], bones, height)
+                if layer.ok:
+                    layers.append(layer)
+
+        def covered(inner, outer):
+            points = inner.points[:: max(1, len(inner.points) // 400)].tolist()
+            hits = [outer.depth(outer.before, p, inner.facing(p), reach) for p in map(Vector, points)]
+            return sum(1 for h in hits if h and h[0] < 0) / len(points)
+
+        share = {(id(a), id(b)): covered(a, b) for a in layers for b in layers if a is not b}
+        # One way only: the shoe is over the stocking, never also the other way round.
+        over = {id(a): [b for b in layers if b is not a and share[id(a), id(b)] > max(0.05, share[id(b), id(a)])] for a in layers}
+        for inner in sorted(layers, key=lambda a: len(over[id(a)])):       # the shoe first, the skin last
+            if inner.ob is None or not over[id(inner)]:
                 continue
-            p = Vector(p)
-            for other, before, after, flip, _, _ in outer:
-                if other is w:
+            w, ob, shift = inner.w, inner.ob, np.zeros_like(inner.world)
+            held = {tuple(p) for p in np.round(w.pos[w.locked], 6).tolist()}
+            for i in inner.on.tolist():
+                if held and tuple(np.round(ob.data.vertices[i].co, 6).tolist()) in held:
                     continue
-                at, n, _, _ = before.find_nearest(p, reach)
-                # Covered: just under the original surface of the other mesh (or level with it).
-                if at is None or (p - at).dot(n) * flip > clear * 0.35:
-                    continue
-                at, n, _, _ = after.find_nearest(p, reach * 1.5)
-                if at is None:
-                    continue
-                need = clear + (p - at).dot(n) * flip
-                if need > 0:
-                    move = n * (-flip * min(need, reach))
-                    if move.length > np.linalg.norm(shift[i]):
-                        shift[i] = move
-        moved = np.linalg.norm(shift, axis=1) > 0
-        if not moved.any():
-            continue
-        local = (shift @ np.linalg.inv(fit[0])).astype("f4")
-        me = ob.data
-        layers = [me.vertices] + ([k.data for k in me.shape_keys.key_blocks] if me.shape_keys else [])
-        for data in layers:
-            co = get(data, "co", len(moved), 3)
-            data.foreach_set("co", (co + local).ravel())
-        me.update()
-        log(f"{w.info['name']}: {int(moved.sum()):,} points kept under the mesh that covers them")
+                p = Vector(inner.world[i])
+                facing = inner.facing(p)
+                for outer in over[id(inner)]:
+                    was = outer.depth(outer.before, p, facing, reach)
+                    if was is None or was[0] > clear * 0.35:
+                        continue
+                    now = outer.depth(outer.after, p, facing, reach * 1.5)
+                    if now and clear + now[0] > np.linalg.norm(shift[i]):
+                        shift[i] = now[1] * -min(clear + now[0], reach)
+            moved = np.linalg.norm(shift, axis=1) > 0
+            if not moved.any():
+                continue
+            inner.world = inner.world + shift
+            inner.renew()
+            local = (shift @ np.linalg.inv(inner.fit[:3])).astype("f4")
+            me = ob.data
+            for data in [me.vertices] + ([k.data for k in me.shape_keys.key_blocks] if me.shape_keys else []):
+                co = get(data, "co", len(moved), 3)
+                data.foreach_set("co", (co + local).ravel())
+            me.update()
+            log(f"{w.info['name']}: {int(moved.sum()):,} points kept under {', '.join(b.w.info['name'] for b in over[id(inner)])} ({side})")
 
 
 def share_out(works, target, lowest, fair, results, height):
