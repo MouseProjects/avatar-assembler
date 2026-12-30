@@ -236,7 +236,7 @@ def prepare(info, s):
     w.chart = charts(w.corner, len(s.pos))
     w.locked = np.zeros(len(used), bool)
     w.open_edges = boundary_points(w.tri) if len(w.tri) else np.zeros((0, 2), "i8")
-    w.frozen = np.zeros(len(used), bool)
+    w.frozen, w.small = np.zeros(len(used), bool), np.zeros(len(used), bool)
     w.vertex = source_of[used]           # one Unity vertex behind each welded point
     w.pos = s.pos[w.vertex]
     w.world = s.world[w.vertex]
@@ -421,7 +421,9 @@ def straighten(tris, poses, limit, faces, around, fixed):
 def keep_lines(w, height):
     """Straightens the thin lines of a face and marks their points to stay. Returns the mesh to go on with."""
     w.lines = np.zeros(0, "i8")
-    if w.paint is None or len(w.source.shapes) < 8 or len(w.tri) == 0:
+    # Only the mesh that talks or blinks: hair hangs on the head too, but its colours are no marks.
+    face = any(VISEME.search(f.get("shape", "")) or BLINK.search(f.get("shape", "")) for f in w.info.get("shapeFrames", []))
+    if w.paint is None or not face or len(w.tri) == 0:
         return w
     s = w.source
     pieces = thin_pieces(w, height)
@@ -689,7 +691,7 @@ def discard(ob):
 
 def select_free(w):
     """Leaves everything within one edge of a locked or frozen point out of the reduction: such a point can't move."""
-    keep = (w.locked | w.frozen)[w.tri].any(axis=1)
+    keep = (w.locked | w.frozen | w.small)[w.tri].any(axis=1)
     fixed = np.zeros(len(w.pos), bool)
     fixed[w.tri[keep].ravel()] = True
     me = w.object.data
@@ -861,7 +863,7 @@ def check(w, ob, height, slack):
                 why["a piece vanished"] = why.get("a piece vanished", 0) + 1
             continue
         # Small pieces (buttons, bows) are held to their own size.
-        allowed = min(WORST_GAP * slack, max(SPECK, size * 0.12 * slack))
+        allowed = min(WORST_GAP * slack, max(SPECK, size * 0.12 * min(slack, 1.2)))
         new_tree = tree_of(pos, tri[new_faces])
         gap = distances(new_tree, w.pos[points]) * unit
         gap_middle = distances(new_tree, old_middle[old_faces]) * unit
@@ -1173,11 +1175,13 @@ class Layer:
         near = on[w.tri].any(axis=1)
         if on.sum() < 20 or not near.any():
             return
-        # The mesh's own space -> the assembled avatar. Around one foot that is the same for every point.
+        # The mesh's own space -> the assembled avatar, for directions. Points go by their place on the surface instead:
+        # body shapes that clothes set (a smaller foot in shoes) move each one differently.
         a = np.c_[w.pos[on], np.ones(on.sum())].astype("f8")
         self.fit = np.linalg.lstsq(a, w.world[on].astype("f8"), rcond=None)[0]
-        if np.linalg.matrix_rank(a, tol=1e-6) < 4 or np.abs(a @ self.fit - w.world[on]).max() > 0.002 * height:
-            log(f"{w.info['name']}: left out of the shoe check, its foot is bent by more than one bone")
+        size = np.linalg.svd(self.fit[:3], compute_uv=False) / w.scale
+        if np.linalg.matrix_rank(a, tol=1e-6) < 4 or size.min() < 0.3 or size.max() > 3:
+            log(f"{w.info['name']}: left out of the shoe check, its foot is bent too much")
             return
         tri = w.tri[near]
         n = np.cross(w.world[tri[:, 1]] - w.world[tri[:, 0]], w.world[tri[:, 2]] - w.world[tri[:, 0]])
@@ -1191,11 +1195,30 @@ class Layer:
             pos, tri = reduced_arrays(ob)
             groups = set(np.flatnonzero(np.isin(w.bones, bones)).tolist())
             weight = np.array([sum(g.weight for g in v.groups if g.group in groups) for v in ob.data.vertices])
-            self.world, self.on = pos @ self.fit[:3] + self.fit[3], np.flatnonzero(weight > 0.5)
+            self.world, self.on = self.placed(pos, tri_near=near), np.flatnonzero(weight > 0.5)
             mask = weight > 0.5
             self.tri = tri[mask[tri].any(axis=1)]
         self.ok = len(self.tri) > 0
         self.renew()
+
+    def placed(self, pos, tri_near):
+        """Where reduced points are on the assembled avatar: carried along by the original surface they lie on."""
+        w, tri = self.w, self.w.tri[tri_near]
+        tree = BVHTree.FromPolygons(w.pos.tolist(), tri.tolist())
+        world = pos @ self.fit[:3] + self.fit[3]
+        reach = 2 * WORST_GAP / w.scale * float(np.ptp(w.world, axis=0).max())
+        for i, p in enumerate(pos.tolist()):
+            at, _, face, _ = tree.find_nearest(Vector(p), reach)
+            if at is None:
+                continue                             # not at this foot
+            a, b, c = w.pos[tri[face]].astype("f8")
+            e, f, g = b - a, c - a, np.array(at) - a
+            ee, ef, ff, ge, gf = e @ e, e @ f, f @ f, g @ e, g @ f
+            det = max(ee * ff - ef * ef, 1e-30)
+            u, v = (ff * ge - ef * gf) / det, (ee * gf - ef * ge) / det
+            here = w.world[tri[face]]
+            world[i] = here[0] + u * (here[1] - here[0]) + v * (here[2] - here[0]) + (np.array(p) - np.array(at)) @ self.fit[:3]
+        return world
 
     def renew(self):
         if self.ok:
@@ -1301,9 +1324,29 @@ def share_out(works, target, lowest, fair, results, height):
     return total
 
 
+def hold_small(w, ratio):
+    """Leaves the smallest pieces (ribbing, buttons, stitches) as they are, when they only take a small part of the
+    share. They look cheap to Blender, so it would take them first, for next to no gain, and the checks would then
+    turn the whole mesh down."""
+    counts = np.bincount(w.island)
+    if len(counts) < 20:
+        return
+    frozen = w.frozen.copy()
+    w.frozen[:] = False
+    for most in (12, 6, 2):
+        w.small[:] = False
+        w.small[w.tri[counts[w.island] <= most].ravel()] = True
+        select_free(w)
+        if 1 - w.free_share <= 0.5 * ratio:
+            break
+        w.small[:] = False
+    w.frozen = frozen
+
+
 def attempt(w, ratio, height, slack, tries):
     """Reduces to a share, keeping the spots that go wrong and trying again. None (and why) when it can't pass."""
     w.frozen[:] = False
+    hold_small(w, ratio)
     why = "too much of it has to stay in place"
     for _ in range(tries):
         select_free(w)

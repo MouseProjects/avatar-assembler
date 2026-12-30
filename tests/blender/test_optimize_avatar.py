@@ -402,6 +402,25 @@ def test_blink(share):
     assert np.mean(shows) < 0.01
 
 
+def test_ribbing():
+    """A cardigan with hundreds of two-triangle ribs: they stay, and don't keep the rest of it from being reduced."""
+    wave = lambda u, v: 0.15 + 0.012 * np.sin(14 * np.pi * u) * np.sin(3 * np.pi * v)
+    parts = [grid(around(wave, lambda v: 0.6 + 0.6 * v), 130, 60, True)]
+    for row in range(4):
+        for k in range(100):
+            u0, z0 = k / 100, 0.602 + 0.15 * row
+            rib = grid(lambda u, v: np.c_[(wave(u0 + u * 0.006, (z0 + v * 0.018 - 0.6) / 0.6) + 0.002) * np.cos(2 * np.pi * (u0 + u * 0.006)),
+                                          (wave(u0 + u * 0.006, (z0 + v * 0.018 - 0.6) / 0.6) + 0.002) * np.sin(2 * np.pi * (u0 + u * 0.006)), z0 + v * 0.018], 1, 1, False)
+            parts.append((rib[0], rib[1], rib[2] + np.array([2 + k, row], "f4"), rib[3]))
+    s = surface(parts, two_bones(0, 1, 0.9))
+    limit = int(len(s.tris) * 0.15)
+    result, (o,) = run([("Cardigan", s, False)], limit)
+    ribs = int((o.uvs[0][o.tris][:, :, 0] >= 2).all(axis=1).sum())
+    print(f"\nribbing: {len(s.tris):,} -> {len(o.tris):,} (limit {limit:,}), {ribs} of 800 rib triangles left, gap {result['meshes'][0]['worstGap']}")
+    assert len(o.tris) <= limit and ribs == 800
+    assert result["meshes"][0]["worstGap"] < 0.005
+
+
 def test_layers(share):
     """A foot in a stocking in a shoe with a lining, under 1 mm apart. The reduced shoe is dented by 2 mm on one side, as
     real ones are: the inner ones show then, and may not once the step that keeps them under it has run."""
@@ -411,6 +430,10 @@ def test_layers(share):
     lining = [a.copy() for a in low(0.0004)]
     lining[1], lining[3] = -lining[1], lining[3][:, ::-1]
     skin = surface([leg(0.0007)], two_bones(0, 1, 0.2))
+    # Clothes shrink the foot in the scene: the mesh itself has a thicker one, by a different amount at each height.
+    fat = lambda z: 0.004 + 0.003 * np.sin(40 * z)
+    outward = lambda p: np.c_[p[:, :2] / np.linalg.norm(p[:, :2], axis=1, keepdims=True), np.zeros(len(p))]
+    skin.pos += (outward(skin.pos) * fat(skin.pos[:, 2:]) * (skin.pos[:, 2:] < 0.25)).astype("f4")
     skin.pos[:, 0] += np.clip(skin.pos[:, 2] - 0.25, 0, None).astype("f4") * 3        # the knee is posed in the scene
     meshes = [("Skin", skin, False), ("Stocking", surface([leg(0)], two_bones(0, 1, 0.2)), False),
               ("Shoe", surface([low(0.0007), lining], two_bones(0, 0, 0)), False)]
@@ -447,6 +470,8 @@ def test_layers(share):
     elsewhere = reduced([], tuck)
     assert all(np.array_equal(a.pos, b.pos) for a, b in zip(off, elsewhere)), "layers away from the feet were moved"
     on = reduced([0], tuck)
+    for m in (off[0], on[0]):                        # back to the scene, where the shapes are on
+        m.pos = m.pos - outward(m.pos) * fat(m.pos[:, 2:]) * (m.pos[:, 2:] < 0.25)
     assert np.array_equal(on[2].pos, off[2].pos), "the shoe was moved"
     for name, i, j in (("stocking through shoe", 1, 2), ("skin through shoe", 0, 2), ("skin through stocking", 0, 1)):
         before, after = shows(off[i], off[j]), shows(on[i], on[j])
@@ -488,7 +513,7 @@ def test_mixed(share):
 
 TESTS = {
     "untouched": test_untouched, "70000": lambda: test(70000), "32000": lambda: test(32000), "14000": lambda: test(14000),
-    "face": lambda: (test_face(0.35), test_face(0.16)), "blink": lambda: (test_blink(0.12), test_blink(0.03)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
+    "face": lambda: (test_face(0.35), test_face(0.16)), "ribbing": test_ribbing, "blink": lambda: (test_blink(0.12), test_blink(0.03)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
     "layers": lambda: (test_layers(0.2), test_layers(0.06)),
     "mixed": lambda: test_mixed(0.07),
     "fussy": lambda: (test_fussy(0.4), test_fussy(0.18)),
