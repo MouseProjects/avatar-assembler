@@ -3,6 +3,26 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [Unreleased]
+
+### Added
+- **Extra parts** (new section under Outfits). Ears, tails, hair, horns, wings and other add-ons can come from any
+  number of other folders or single files, not only the avatar folder. Mouseembler recognises what each package is from
+  its name (English and Japanese); the type can be corrected in the list. For each one you tick, choose:
+  - **Side by side**: worn next to what the avatar already has, with its own menu toggle.
+  - **Replace the avatar's own**: the avatar's own ears, tail and so on are taken off in the generated scenes. Parts that
+    are separate objects are left out, and parts modelled into another mesh are removed from a copy of it, only ever as
+    whole pieces so no hole is left. If they are joined to the body they stay, and the report says so. The imported
+    avatar is never changed.
+  - **Full scene only**: a menu toggle in the Full scene, as accessories worked before.
+- The first two go in every ticked rank. When a rank runs out of triangles, side by side parts count as props and are
+  left out first; replacement parts count as the avatar itself.
+- Ears and tails without an armature now follow the head or hips. One not made for the avatar is put near the right
+  spot, and the report asks you to check it.
+
+### Fixed
+- Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
+
 ## [1.6.1] - 2026-12-16
 
 ### Changed

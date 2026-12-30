@@ -52,7 +52,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
             if (!AssemblerSettings.instance.outfitMenu) return;
 
-            var accessories = ctx.parts.Where(p => p.part.kind == AssetKind.Accessory && p.instance != null).ToList();
+            var accessories = ctx.parts.Where(p => p.part.kind == AssetKind.Accessory && p.instance != null && !p.part.Replaces).ToList();
             var placedRoots = new HashSet<GameObject>(ctx.parts.Select(p => p.instance));
 
             if (outfits.Count > 0)
@@ -104,7 +104,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 var go = child.gameObject;
                 if (placed.Contains(go) || !go.activeSelf) continue;
                 if (go.GetComponent<SkinnedMeshRenderer>() == null && go.GetComponent<MeshRenderer>() == null) continue;
-                if (BodyPart.IsMatch(go.name)) continue;
+                if (BodyPart.IsMatch(go.name) || PartSlots.Match(go.name) != PartSlot.None) continue;
                 result.Add(go);
             }
             return result;

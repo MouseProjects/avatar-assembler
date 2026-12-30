@@ -55,6 +55,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                     for (var i = 0; i < mesh.blendShapeCount; i++)
                     {
                         var name = mesh.GetBlendShapeName(i);
+                        if (ctx.keepShapes.Contains(name)) continue;
                         var current = r.GetBlendShapeWeight(i);
                         float wanted;
                         if (refRenderer != null)

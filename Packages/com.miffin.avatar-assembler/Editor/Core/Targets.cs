@@ -71,6 +71,8 @@ namespace Miffin.AvatarAssembler
         public IAvatarTarget target;
         public List<PlacedPart> parts = new List<PlacedPart>();
         public GenerateResult result;
+        /// <summary>Blend shapes switched on to hide a replaced part; outfit fixes must not reset them.</summary>
+        public HashSet<string> keepShapes = new HashSet<string>();
     }
 
     /// <summary>

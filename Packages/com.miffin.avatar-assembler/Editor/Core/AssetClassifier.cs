@@ -72,10 +72,14 @@ namespace Miffin.AvatarAssembler
             var fileBases = MatchBases(fileName, knownBases);
             var owner = OwnerFromFolders(path, knownBases);
 
+            var part = PartSlots.Match(System.IO.Path.GetFileNameWithoutExtension(path));
             AssetKind kind;
             if (ContainsAny(fileName, ShaderWords)) kind = AssetKind.Shader;
             else if (ContainsAny(fileName, FileToolWords)) kind = AssetKind.Tool;
             else if (ContainsAny(fileName, MaterialWords)) kind = AssetKind.Texture;
+            // "Fox ears for Karin (対応)": the word for "made for" also marks outfits, so a body part's name goes first.
+            else if (part != PartSlot.None && !ContainsAny(fileName, OutfitWords.Where(w => w != "対応")))
+                kind = part == PartSlot.Hair ? AssetKind.Hair : AssetKind.Accessory;
             else if (ContainsAny(fileName, OutfitWords)) kind = AssetKind.Outfit;
             else if (ContainsAny(fileName, HairWords)) kind = AssetKind.Hair;
             else if (ContainsAny(fileName, AccessoryWords)) kind = AssetKind.Accessory;

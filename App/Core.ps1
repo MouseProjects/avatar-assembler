@@ -103,6 +103,7 @@ function Get-AppSettings {
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
         packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'; textureLimits = $true
         ranks = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
+        extraPartPaths = @()
         vrmApps = @(); vrmCompanionVersion = '1.0'; vrmAuthor = ''
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
@@ -522,7 +523,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
     [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
     [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true, [string[]]$ranks = @(),
-    [string[]]$vrmApps = @()) {
+    [string[]]$vrmApps = @(), [string]$partsFile = '') {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
@@ -605,6 +606,15 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     ($manifest | ConvertTo-Json -Depth 6) | Set-Content $manifestPath -Encoding utf8
     Write-Step "Added the Mouseembler Unity package ($AppVersion)"
 
+    $extraParts = @()
+    if ($partsFile) {
+        $extraParts = @((Get-Content -LiteralPath $partsFile -Raw -Encoding utf8 | ConvertFrom-Json).parts | Where-Object { $_ -and $_.path })
+        foreach ($p in $extraParts) {
+            if (-not (Test-Path -LiteralPath $p.path)) { Write-Step "  Extra part not found, left out: $($p.path)"; continue }
+            if ($p.mode -ne 'skip') { Write-Step "Extra part: $([IO.Path]::GetFileName($p.path)) ($((Get-SlotLabel $p.slots).ToLowerInvariant()), $($PartModes[[string]$p.mode].ToLowerInvariant()))" }
+        }
+    }
+
     $aaDir = Join-Path $projectDir 'AvatarAssembler'
     New-Item -ItemType Directory -Force $aaDir | Out-Null
     Remove-Item (Join-Path $aaDir 'report.txt') -ErrorAction SilentlyContinue
@@ -622,6 +632,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         removeShaderFamily = $removeFamily
         textureLimits = $textureLimits
         vrmApps      = $vrmApps
+        extraParts   = @($extraParts | ForEach-Object { [ordered]@{ path = [string]$_.path; slots = [string]$_.slots; mode = [string]$_.mode } })
         vrmCompanionVersion = $(if ($appSettings.vrmCompanionVersion) { [string]$appSettings.vrmCompanionVersion } else { '1.0' })
         vrmAuthor    = [string]$appSettings.vrmAuthor
     }
@@ -630,7 +641,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     elseif ($rankOutfit) { Write-Step "Excellent and Good scenes will wear: $rankOutfit" }
     if ($faceTracking) { Write-Step "Face and eye tracking: on (VRChat SDK built-in Face Tracking)" }
     if ($vrmApps.Count) { Write-Step "VRM: one .vrm per outfit for $(($vrmApps | ForEach-Object { $VrmAppInfo[$_].Label }) -join ' and '), saved in $projectDir\VRM Exports" }
-    ($config | ConvertTo-Json) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
+    ($config | ConvertTo-Json -Depth 4) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
 
     Write-Step "Step 1 of 2: importing shaders and avatar packages (Unity runs in the background; this takes a while)"
     Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.ImportStage' 'avatar-assembler-import.log' $false 60
@@ -678,6 +689,69 @@ function Get-OutfitCandidates([string]$assets) {
         if (-not $covered) { $f }
     }
     $keep | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1) }
+}
+
+# ---------------------------------------------------------------- extra parts (ears, tails, hair and other add-ons)
+
+$PartChoicesFile = Join-Path (Split-Path -Parent $SettingsFile) 'parts.json'
+$PartModes = [ordered]@{
+    'add'     = 'Side by side'
+    'replace' = "Replace the avatar's own"
+    'full'    = 'Full scene only'
+    'skip'    = 'Left out'
+}
+
+# Names are recognised by the Unity package's own code, so the window and the build always agree.
+function Get-PartSlots([string]$name) {
+    if (-not ('Miffin.AvatarAssembler.PartSlots' -as [type])) {
+        Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PackageDir 'Editor\Core\PartSlots.cs'), [Text.Encoding]::UTF8))
+    }
+    $s = [Miffin.AvatarAssembler.PartSlots]::Match($name)
+    return (@([Miffin.AvatarAssembler.PartSlots]::Each($s)) | ForEach-Object { $_.ToString().ToLowerInvariant() }) -join ','
+}
+
+function Get-SlotLabel([string]$slots) {
+    if (-not $slots) { return 'Other accessory' }
+    $t = ($slots -split ',') -join ' + '
+    return $t.Substring(0, 1).ToUpperInvariant() + $t.Substring(1)
+}
+
+# The add-ons to offer: ears, tails and so on in the avatar folder, and every package in the extra folders and files.
+# Shaders, textures and outfits are left to their own places. A zip and the package extracted from it are listed once.
+function Get-PartCandidates([string]$assets, [string[]]$extraPaths) {
+    $main = if ($assets -and (Test-Path -LiteralPath $assets)) { (Resolve-Path -LiteralPath $assets).ProviderPath.TrimEnd('\', '/') } else { '' }
+    $sources = @(foreach ($p in $extraPaths) { if ($p -and (Test-Path -LiteralPath $p)) { @{ Path = (Resolve-Path -LiteralPath $p).ProviderPath.TrimEnd('\', '/'); Extra = $true } } })
+    if ($main) { $sources += @{ Path = $main; Extra = $false } }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($src in $sources) {
+        $single = Test-Path -LiteralPath $src.Path -PathType Leaf
+        $files = @(Get-ChildItem -LiteralPath $src.Path -Recurse:(-not $single) -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.unitypackage', '.zip' })
+        $byStem = [ordered]@{}
+        foreach ($f in ($files | Sort-Object FullName)) {
+            $rel = if ($single) { $f.Name } else { $f.FullName.Substring($src.Path.Length + 1) }
+            # Marshmallow PB (chest physics) is a tool with its own setup, not a part to put on the avatar.
+            if ($f.FullName -match 'marshmallow|marshmello|mashumaro|ましゅまろ|マシュマロ') { continue }
+            $slots = Get-PartSlots $f.BaseName
+            if ($f.BaseName -match '(?<![a-z])(psd|textures?|materials?|matpack|shaders?|poiyomi|liltoon)(?![a-z])|テクスチャ|マテリアル') { continue }
+            # In the avatar folder only recognised parts are offered; its outfits keep going to the outfit list.
+            if (-not $src.Extra -and (-not $slots -or $rel -match 'outfit|oufit|clothes|clothing|costume|衣装')) { continue }
+            $item = [pscustomobject]@{ Path = $f.FullName; Name = $f.BaseName; Slots = $slots; Extra = $src.Extra; Single = $single
+                Where = $(if ($single) { Split-Path -Leaf (Split-Path -Parent $f.FullName) } else { @((Split-Path -Leaf $src.Path), (Split-Path -Parent $rel)) -ne '' -join '\' }) }
+            $stem = $f.BaseName.ToLowerInvariant() -replace '^\d+\.\s*', ''
+            if (-not $byStem.Contains($stem) -or $f.Extension -eq '.unitypackage') { $byStem[$stem] = $item }
+        }
+        foreach ($i in $byStem.Values) { if ($seen.Add($i.Path)) { $i } }
+    }
+}
+
+# What was chosen for each part, remembered for each avatar folder: a list of { avatar, path, use, slots, mode }.
+function Get-PartChoices {
+    if (-not (Test-Path $PartChoicesFile)) { return @() }
+    try { return @((Get-Content $PartChoicesFile -Raw -Encoding utf8 | ConvertFrom-Json).choices | Where-Object { $_ }) } catch { return @() }
+}
+function Save-PartChoices($choices) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $PartChoicesFile) | Out-Null
+    (@{ choices = @($choices) } | ConvertTo-Json -Depth 4) | Set-Content $PartChoicesFile -Encoding utf8
 }
 
 function Get-UnityForProject([string]$projectDir) {

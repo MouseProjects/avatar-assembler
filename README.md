@@ -26,6 +26,7 @@ AAO Avatar Optimizer and Meshia from their own package repositories, and can ins
    - a chosen outfit worn in the Excellent and Good scenes,
    - **All outfits**: a folder per outfit with a scene for every rank,
    - **Combined outfits**: 2 or 3 outfits on one avatar, switched in the menu,
+   - **Extra parts**: ears, tails, hair and other add-ons from any folders, worn next to the avatar's own or replacing them,
    - VRChat face and eye tracking set up from the SDK's built-in Face Tracking,
    - **VRM export**: a `.vrm` per outfit for VSeeFace (VRM 0.x) and the AI companion app (VRM 1.0), with MToon
      materials, expressions, visemes and spring bones (UniVRM).
@@ -39,6 +40,7 @@ AAO Avatar Optimizer and Meshia from their own package repositories, and can ins
 | `Packages/com.miffin.avatar-assembler/` | The Unity editor package that does the assembling inside Unity |
 | `Installer/` | Inno Setup script, launcher exe source and the release workflow |
 | `docs/` | Install guide, releasing and testing notes |
+| `tests/` | Checks that run without Unity |
 
 ## Branches
 

@@ -38,6 +38,15 @@ namespace Miffin.AvatarAssembler
 
         public string note;
 
+        /// <summary>
+        /// Set for a part picked from another folder than the library root: where the package really is.
+        /// Its relativePath is then only an id ("Extra parts/&lt;hash&gt;/&lt;file&gt;").
+        /// </summary>
+        public string absolutePath;
+        /// <summary>The body parts it can stand in for, and what the person chose to do with it.</summary>
+        public PartSlot partSlots;
+        public PartMode partMode;
+
         public bool IsZip => string.Equals(extension, ".zip", StringComparison.OrdinalIgnoreCase);
 
         public string DisplayName

@@ -66,6 +66,9 @@ namespace Miffin.AvatarAssembler
                 EditorUtility.ClearProgressBar();
             }
 
+            // Parts picked from other folders are not under this root; a rescan keeps the ones that still exist.
+            index.items.AddRange(previous.items.Where(i => !string.IsNullOrEmpty(i.absolutePath) && File.Exists(i.absolutePath)));
+
             index.items = index.items.OrderBy(i => i.relativePath, StringComparer.OrdinalIgnoreCase).ToList();
             LibraryIndex.Replace(index);
             Debug.Log($"[Avatar Assembler] Scanned {index.items.Count} packages in {root}");
@@ -149,6 +152,8 @@ namespace Miffin.AvatarAssembler
                 if (old.kindSetByUser) { item.kind = old.kind; item.kindSetByUser = true; }
                 if (old.basesSetByUser) { item.bases = new List<string>(old.bases); item.basesSetByUser = true; }
                 item.note = old.note;
+                item.partSlots = old.partSlots;
+                item.partMode = old.partMode;
                 if (unchanged)
                 {
                     item.prefabs = old.prefabs ?? new List<PackagePrefab>();
@@ -191,6 +196,34 @@ namespace Miffin.AvatarAssembler
             var f = Path.GetFullPath(full);
             var rel = f.StartsWith(r, StringComparison.OrdinalIgnoreCase) ? f.Substring(r.Length) : f;
             return rel.Replace('\\', '/').TrimStart('/');
+        }
+
+        public static string ToAbsolute(LibraryItem item) =>
+            string.IsNullOrEmpty(item.absolutePath) ? ToAbsolute(item.relativePath) : item.absolutePath;
+
+        /// <summary>
+        /// Adds a package from anywhere on the PC or network to the index, or returns the item that already stands
+        /// for it (a package inside the library root keeps its own entry). Returns null when the file is missing.
+        /// </summary>
+        public static LibraryItem AddExternal(LibraryIndex index, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+            var full = Path.GetFullPath(path);
+            foreach (var i in index.items)
+            {
+                var known = string.IsNullOrEmpty(i.absolutePath)
+                    ? Path.Combine(index.libraryRoot ?? "", i.relativePath.Replace('/', Path.DirectorySeparatorChar))
+                    : i.absolutePath;
+                if (string.Equals(Path.GetFullPath(known), full, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+
+            // Two folders can hold files with the same name; the hash of the folder keeps their ids and caches apart.
+            var hash = Hash128.Compute(Path.GetDirectoryName(full).ToLowerInvariant()).ToString().Substring(0, 8);
+            var item = BuildItem(null, full, $"Extra parts/{hash}/{Path.GetFileName(full)}", null, AssemblerSettings.instance);
+            if (item == null) return null;
+            item.absolutePath = full;
+            index.items.Add(item);
+            return item;
         }
 
         public static string ToAbsolute(string relativePath)

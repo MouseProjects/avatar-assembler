@@ -132,7 +132,7 @@ namespace Miffin.AvatarAssembler
 
         private static string CopyToCache(LibraryItem item)
         {
-            var source = LibraryScanner.ToAbsolute(item.relativePath);
+            var source = LibraryScanner.ToAbsolute(item);
             if (!File.Exists(source))
             {
                 EditorUtility.DisplayDialog("Avatar Assembler", "The package is missing from the library:\n" + source, "OK");

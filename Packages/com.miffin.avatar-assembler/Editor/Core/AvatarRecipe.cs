@@ -29,6 +29,13 @@ namespace Miffin.AvatarAssembler
         public string innerPackage;
         public string prefabGuid;
         public string prefabPath;
+        /// <summary>For ears, tails and other body parts: which ones this is, and whether it replaces the base's own.</summary>
+        public PartSlot slots;
+        public PartMode mode;
+
+        public bool Replaces => mode == PartMode.Replace && slots != PartSlot.None;
+        /// <summary>Picked by the person, so it goes in every scene and not only in Full.</summary>
+        public bool InEveryScene => mode == PartMode.SideBySide || mode == PartMode.Replace;
 
         public GameObject ResolvePrefab()
         {

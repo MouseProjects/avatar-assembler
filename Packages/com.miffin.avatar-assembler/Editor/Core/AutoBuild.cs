@@ -51,6 +51,19 @@ namespace Miffin.AvatarAssembler
             public string vrmCompanionVersion = "1.0";
             /// <summary>Author name written into the VRM files.</summary>
             public string vrmAuthor = "";
+            /// <summary>Ears, tails and other add-ons picked in Mouseembler, from the avatar folder or any other folder.</summary>
+            public List<ExtraPart> extraParts = new List<ExtraPart>();
+        }
+
+        [Serializable]
+        public class ExtraPart
+        {
+            /// <summary>Full path of the package. It may be in any folder.</summary>
+            public string path;
+            /// <summary>"ears", "tail", "ears,tail", "hair", "horns", "wings", or "" for any other accessory.</summary>
+            public string slots = "";
+            /// <summary>"add" (side by side), "replace", "full" (Full scene toggle) or "skip".</summary>
+            public string mode = "add";
         }
 
         [Serializable]
@@ -91,6 +104,7 @@ namespace Miffin.AvatarAssembler
                 Log($"Found {index.items.Count} packages in {config.assetsFolder}");
 
                 var queue = new ImportQueue();
+                RegisterExtraParts(config, index);
 
                 if (!string.IsNullOrEmpty(config.removeShaderFamily))
                 {
@@ -141,12 +155,14 @@ namespace Miffin.AvatarAssembler
                     PackageImporter.Prepare(b, InnerFor(b, id), out var basePkgs);
                     foreach (var p in basePkgs) queue.Add(p, "base " + b.fileName);
 
-                    // Hair swaps are left out for now: they need the base's own hair hidden.
-                    foreach (var part in items.Where(i => i.kind == AssetKind.Outfit || i.kind == AssetKind.Accessory))
+                    // Hair packages come in only when picked under Extra parts, where they can replace the base's own.
+                    foreach (var part in items.Where(i => (i.kind == AssetKind.Outfit || i.kind == AssetKind.Accessory) && i.partMode != PartMode.Skip))
                     {
                         var forThis = part.bases.Count == 0
                             ? byBase.Count == 1
                             : part.bases.Contains(id, StringComparer.OrdinalIgnoreCase);
+                        // Picked by hand: a part made for another avatar still goes on when this is the only one.
+                        if (!forThis && part.partMode != PartMode.FullOnly && byBase.Count == 1) forThis = true;
                         if (!forThis) continue;
                         var prefabs = PackageImporter.Prepare(part, InnerFor(part, id), out var partPkgs);
                         if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); continue; }
@@ -169,6 +185,33 @@ namespace Miffin.AvatarAssembler
                 Debug.LogException(e);
                 Fail(e.Message);
             }
+        }
+
+        /// <summary>
+        /// Puts the picked add-ons in the index with the person's choice on each. The index is saved with the choices, so the generate stage reads them from there.
+        /// </summary>
+        private static void RegisterExtraParts(Config config, LibraryIndex index)
+        {
+            foreach (var i in index.items) { i.partMode = PartMode.FullOnly; i.partSlots = PartSlot.None; }
+            // Parts from other folders that are no longer picked.
+            index.items.RemoveAll(i => !string.IsNullOrEmpty(i.absolutePath));
+            foreach (var extra in config.extraParts ?? new List<ExtraPart>())
+            {
+                var item = LibraryScanner.AddExternal(index, extra.path);
+                if (item == null) { Log("Extra part not found, left out: " + extra.path); continue; }
+                item.partSlots = PartSlots.Parse(extra.slots);
+                switch ((extra.mode ?? "").ToLowerInvariant())
+                {
+                    case "skip": item.partMode = PartMode.Skip; continue;
+                    case "replace": item.partMode = item.partSlots == PartSlot.None ? PartMode.SideBySide : PartMode.Replace; break;
+                    case "full": item.partMode = PartMode.FullOnly; break;
+                    default: item.partMode = PartMode.SideBySide; break;
+                }
+                item.kind = AssetKind.Accessory;
+                Log($"Extra part: {item.fileName} ({PartSlots.Label(item.partSlots)}, " +
+                    (item.partMode == PartMode.Replace ? "replaces the avatar's own)" : item.partMode == PartMode.FullOnly ? "Full scene only)" : "side by side)"));
+            }
+            LibraryIndex.Replace(index);
         }
 
         [Serializable]
@@ -378,8 +421,8 @@ namespace Miffin.AvatarAssembler
                         if (variantFolder != null) TargetSceneUtility.EnsureFolder(variantFolder);
                         if (comboParts != null)
                         {
-                            // The first chosen outfit is the default; the others are menu toggles. No accessories.
-                            foreach (var p in recipe.data.parts) p.enabled = comboParts.Contains(p);
+                            // The first chosen outfit is the default; the others are menu toggles. Accessories only when picked as extra parts.
+                            foreach (var p in recipe.data.parts) p.enabled = comboParts.Contains(p) || p.InEveryScene;
                             var ordered = comboParts.Concat(recipe.data.parts.Where(p => !comboParts.Contains(p))).ToList();
                             recipe.data.parts.Clear();
                             recipe.data.parts.AddRange(ordered);
@@ -389,17 +432,17 @@ namespace Miffin.AvatarAssembler
                         {
                             // One outfit's own scene: only that outfit, plus accessories when the rank is unlimited.
                             foreach (var p in recipe.data.parts)
-                                p.enabled = p == variantOutfit || (rank.Unlimited && p.kind != AssetKind.Outfit);
+                                p.enabled = p == variantOutfit || p.InEveryScene || (rank.Unlimited && p.kind != AssetKind.Outfit);
                             Log($"{rank.name}: outfit {variantOutfit.Label}");
                         }
                         else
                         {
                             // VRChat counts hidden outfits too, so a ranked scene carries one outfit (the default,
-                            // switchable with the base's own clothes) and no accessories. Full keeps everything.
+                            // switchable with the base's own clothes) and only the extra parts that were picked. Full keeps everything.
                             var firstOutfit = outfits.FirstOrDefault();
                             if (rank.singleOutfit && !string.IsNullOrEmpty(config.rankOutfit))
                                 firstOutfit = outfits.FirstOrDefault(p => SamePackage(p.libraryPath, config.rankOutfit)) ?? firstOutfit;
-                            foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit;
+                            foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit || p.InEveryScene;
                         }
                         // Medium and Poor merge meshes and atlas textures too, but only when the avatar would
                         // otherwise have more meshes or material slots than the rank allows.
@@ -429,6 +472,12 @@ namespace Miffin.AvatarAssembler
                             Log("RESULT " + line);
                             if (measured != null)
                                 foreach (var l in measured.lines) report.AppendLine("             " + l);
+                            foreach (var c in result.checks.Where(c => c.message.StartsWith("Replaced the avatar's own", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("Could not take off", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("The avatar has no", StringComparison.Ordinal) ||
+                                                                       c.message.Contains("not made for this avatar's size") ||
+                                                                       c.message.Contains("props left out of this scene")))
+                                report.AppendLine("             " + c.message);
                             foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);
 
                             if (!string.IsNullOrEmpty(result.scenePath)) scenes++;
@@ -692,20 +741,23 @@ namespace Miffin.AvatarAssembler
             foreach (var partPath in planned.parts)
             {
                 var item = LibraryIndex.Instance.Find(partPath);
-                var prefab = PickPrefab(item, planned.baseId, wantAvatar: false);
-                if (prefab == null)
+                var picks = PickPartPrefabs(item, planned.baseId);
+                if (picks.Count == 0)
                 {
                     report.AppendLine($"  skipped {partPath}: no outfit prefab or FBX model found after import.");
                     continue;
                 }
-                if (AssetDatabase.GetAssetPath(prefab).EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
-                    report.AppendLine($"  {Path.GetFileNameWithoutExtension(partPath)}: no prefab in the package, used its FBX model {Path.GetFileName(AssetDatabase.GetAssetPath(prefab))}.");
-                // An add-on sold as its own "base" (no avatar inside) goes on as a toggleable accessory.
-                var kind = item.kind == AssetKind.Base ? AssetKind.Accessory : item.kind;
-                var part = new RecipePart { kind = kind, libraryPath = item.relativePath };
-                part.SetPrefab(prefab);
-                recipe.data.parts.Add(part);
-                Log($"{planned.baseId}: {item.kind} {AssetDatabase.GetAssetPath(prefab)}");
+                foreach (var (prefab, slots) in picks)
+                {
+                    if (AssetDatabase.GetAssetPath(prefab).EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+                        report.AppendLine($"  {Path.GetFileNameWithoutExtension(partPath)}: no prefab in the package, used its FBX model {Path.GetFileName(AssetDatabase.GetAssetPath(prefab))}.");
+                    // An add-on sold as its own "base" (no avatar inside) goes on as a toggleable accessory.
+                    var kind = item.kind == AssetKind.Base ? AssetKind.Accessory : item.kind;
+                    var part = new RecipePart { kind = kind, libraryPath = item.relativePath, slots = slots, mode = item.partMode };
+                    part.SetPrefab(prefab);
+                    recipe.data.parts.Add(part);
+                    Log($"{planned.baseId}: {item.kind} {AssetDatabase.GetAssetPath(prefab)}");
+                }
             }
 
             EditorUtility.SetDirty(recipe);
@@ -714,11 +766,36 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>
+        /// The prefabs to place for a part. An ears and tail set often has a prefab for each: then both are used,
+        /// unless one prefab is named for the whole set. When only the ears of a set are wanted, that is the one used.
+        /// </summary>
+        private static List<(GameObject prefab, PartSlot slots)> PickPartPrefabs(LibraryItem item, string baseId)
+        {
+            var result = new List<(GameObject prefab, PartSlot slots)>();
+            var wanted = item?.partSlots ?? PartSlot.None;
+            if (wanted != PartSlot.None)
+            {
+                var whole = PickPrefab(item, baseId, false, n => PartSlots.Match(n) == wanted);
+                if (whole != null) return new List<(GameObject, PartSlot)> { (whole, wanted) };
+                foreach (var slot in PartSlots.Each(wanted))
+                {
+                    var one = PickPrefab(item, baseId, false, n => PartSlots.Match(n) == slot);
+                    if (one != null) result.Add((one, slot));
+                }
+                if (result.Count == PartSlots.Each(wanted).Count()) return result;
+                result.Clear();
+            }
+            var any = PickPrefab(item, baseId, wantAvatar: false);
+            if (any != null) result.Add((any, wanted));
+            return result;
+        }
+
+        /// <summary>
         /// For a base: the first prefab with a VRC Avatar Descriptor and a humanoid Animator.
         /// For a part: a prefab without a descriptor (Booth outfits often also ship a whole avatar wearing
         /// the outfit), preferring one named for the base.
         /// </summary>
-        private static GameObject PickPrefab(LibraryItem item, string baseId, bool wantAvatar)
+        private static GameObject PickPrefab(LibraryItem item, string baseId, bool wantAvatar, Func<string, bool> named = null)
         {
             if (item?.prefabs == null) return null;
             var names = AssemblerSettings.instance.knownBases
@@ -731,6 +808,7 @@ namespace Miffin.AvatarAssembler
                 var p = item.prefabs[i];
                 var path = AssetDatabase.GUIDToAssetPath(p.guid);
                 if (string.IsNullOrEmpty(path)) path = p.assetPath;
+                if (named != null && !named(Path.GetFileNameWithoutExtension(path))) continue;
                 var go = AssetDatabase.LoadAssetAtPath<GameObject>(path);
                 if (go == null) continue;
 
@@ -808,7 +886,7 @@ namespace Miffin.AvatarAssembler
         private static List<LibraryItem> Deduplicate(List<LibraryItem> items)
         {
             var loose = new HashSet<string>(items.Where(i => !i.IsZip).Select(i => i.fileName), StringComparer.OrdinalIgnoreCase);
-            return items.Where(i => !(i.IsZip && i.innerPackages.Count > 0 &&
+            return items.Where(i => i.partMode != PartMode.FullOnly || !(i.IsZip && i.innerPackages.Count > 0 &&
                                       i.innerPackages.All(p => loose.Contains(Path.GetFileName(p.Replace('\\', '/'))))))
                 .ToList();
         }

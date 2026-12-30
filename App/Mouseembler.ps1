@@ -38,7 +38,10 @@ param(
     # Which scenes to build, comma separated (Excellent,Good,Medium,Poor,Full). Empty means all.
     [string]$Ranks = '',
     # VRM files to make, comma separated: vseeface, companion. One .vrm per outfit for each.
-    [string]$Vrm = ''
+    [string]$Vrm = '',
+    # Ears, tails and other add-ons: a JSON file { "parts": [ { "path": "D:\\Ears.unitypackage", "slots": "ears", "mode": "replace" } ] }.
+    # slots: ears, tail, hair, horns, wings (comma separated) or empty. mode: add, replace, full or skip.
+    [string]$Parts = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,7 +69,8 @@ if ($Run) {
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
         $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent) @(if ($Ranks) { $Ranks -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } }) `
-            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } })
+            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } }) `
+            -partsFile $Parts
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
     } catch {
@@ -202,6 +206,13 @@ function Set-ControlTheme($c, $t) {
                     })
                 }
             }
+        }
+        '^DataGridView$' {
+            $c.EnableHeadersVisualStyles = $false; $c.BackgroundColor = $t.Field; $c.GridColor = $t.Border
+            $c.DefaultCellStyle.BackColor = $t.Field; $c.DefaultCellStyle.ForeColor = $t.Text
+            $c.DefaultCellStyle.SelectionBackColor = $t.Field; $c.DefaultCellStyle.SelectionForeColor = $t.Text
+            $c.ColumnHeadersDefaultCellStyle.BackColor = $t.Header; $c.ColumnHeadersDefaultCellStyle.ForeColor = [System.Drawing.Color]::White
+            $c.ColumnHeadersDefaultCellStyle.SelectionBackColor = $t.Header
         }
         '^Button$' {
             if ($tag -eq 'lock') { return }   # the padlock keeps its red / green
@@ -702,6 +713,44 @@ $comboList.Add_ItemCheck({
 # No system-blue selection bar in the list: ticking is what matters.
 $comboList.Add_SelectedIndexChanged({ $comboList.BeginInvoke([Action]{ $comboList.ClearSelected() }) | Out-Null })
 
+# Extra parts card: ears, tails and other add-ons, from the avatar folder and from any other folders.
+$cardP = New-Card $body 'Extra parts' 20 576 $W 392
+New-Text $cardP 'Ears, tails, hair and other add-ons kept in other folders. Add as many folders or files as you like, then tick what this avatar should wear.' 16 42 'muted' ($W - 32) | Out-Null
+$partPaths = New-Object System.Windows.Forms.ListBox
+$partPaths.Location = New-Object System.Drawing.Point(16, 66); $partPaths.Size = New-Object System.Drawing.Size(($W - 156), 94); $partPaths.Anchor = 'Top,Left,Right'
+$partPaths.IntegralHeight = $false
+foreach ($p in @($settings.extraPartPaths)) { if ($p) { [void]$partPaths.Items.Add([string]$p) } }
+$cardP.Controls.Add($partPaths)
+$partAddDir = New-Btn $cardP 'Add folder…' ($W - 130) 66 114 28; $partAddDir.Anchor = 'Top,Right'
+$partAddFile = New-Btn $cardP 'Add files…' ($W - 130) 99 114 28; $partAddFile.Anchor = 'Top,Right'
+$partRemove = New-Btn $cardP 'Remove' ($W - 130) 132 114 28; $partRemove.Anchor = 'Top,Right'
+
+$partGrid = New-Object System.Windows.Forms.DataGridView
+$partGrid.Location = New-Object System.Drawing.Point(16, 172); $partGrid.Size = New-Object System.Drawing.Size(($W - 32), 170); $partGrid.Anchor = 'Top,Left,Right'
+$partGrid.AllowUserToAddRows = $false; $partGrid.AllowUserToDeleteRows = $false; $partGrid.AllowUserToResizeRows = $false
+$partGrid.RowHeadersVisible = $false; $partGrid.MultiSelect = $false; $partGrid.EditMode = 'EditOnEnter'
+$partGrid.AutoSizeColumnsMode = 'Fill'; $partGrid.BorderStyle = 'FixedSingle'; $partGrid.RowTemplate.Height = 26
+$partGrid.ColumnHeadersHeightSizeMode = 'DisableResizing'; $partGrid.ColumnHeadersHeight = 28
+$partGrid.ColumnHeadersBorderStyle = 'Single'
+$partSlotOf = [ordered]@{}
+foreach ($s in 'ears', 'tail', 'ears,tail', 'hair', 'horns', 'wings', '') { $partSlotOf[(Get-SlotLabel $s)] = $s }
+foreach ($col in @(@('use', 'Use', 'Check', 40), @('name', 'Package', 'Text', 270), @('where', 'Folder', 'Text', 170), @('slot', 'It is', 'Combo', 130), @('mode', 'On the avatar', 'Combo', 180))) {
+    $dc = switch ($col[2]) {
+        'Check' { New-Object System.Windows.Forms.DataGridViewCheckBoxColumn }
+        'Text' { New-Object System.Windows.Forms.DataGridViewTextBoxColumn }
+        'Combo' { New-Object System.Windows.Forms.DataGridViewComboBoxColumn }
+    }
+    $dc.Name = $col[0]; $dc.HeaderText = $col[1]; $dc.FillWeight = $col[3]; $dc.SortMode = 'NotSortable'
+    if ($col[2] -eq 'Text') { $dc.ReadOnly = $true }
+    if ($col[2] -eq 'Combo') { $dc.FlatStyle = 'Flat' }
+    [void]$partGrid.Columns.Add($dc)
+}
+[void]$partGrid.Columns['slot'].Items.AddRange([object[]]@($partSlotOf.Keys))
+[void]$partGrid.Columns['mode'].Items.AddRange([object[]]@($PartModes['add'], $PartModes['replace'], $PartModes['full']))
+$cardP.Controls.Add($partGrid)
+$partNote = New-Text $cardP 'Side by side: worn next to the avatar''s own, with a menu toggle. Replace: its own part is taken off in the scenes; the imported avatar is not changed.' 16 350 'muted' ($W - 32)
+$partNote2 = New-Text $cardP 'Both go in every ticked rank. Full scene only: a menu toggle in the Full scene.' 16 368 'muted' ($W - 32)
+
 # Performance ranks card: which scenes to make.
 $cardR = New-Card $body 'Performance ranks' 20 576 $W 118
 New-Text $cardR 'A scene is made for each ticked rank. Ranked scenes drop whatever they need to reach that rank; Full keeps everything.' 16 42 'muted' ($W - 32) | Out-Null
@@ -761,10 +810,17 @@ $logBox.Font = New-Object System.Drawing.Font('Consolas', 9)
 $logBox.Location = New-Object System.Drawing.Point(16, 112); $logBox.Size = New-Object System.Drawing.Size(($W - 32), 200); $logBox.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($logBox)
 
+# Stacks the sections in this order, so adding or resizing one never needs the others moved by hand.
+$stackY = 16
+foreach ($row in @($card, $cardS, $card2, $cardP, $cardR, $cardV, @($buildBtn, $openBtn), $card3)) {
+    foreach ($c in @($row)) { $c.Top = $stackY }
+    $stackY += @($row)[0].Height + 12
+}
+
 # Cards follow the window width.
 $body.Add_Resize({
     $w = [Math]::Max(700, $body.ClientSize.Width - 40)
-    foreach ($c in @($card, $cardS, $card2, $cardR, $cardV, $card3)) { $c.Width = $w }
+    foreach ($c in @($card, $cardS, $card2, $cardP, $cardR, $cardV, $card3)) { $c.Width = $w }
 })
 
 function Update-MainInfo {
@@ -782,6 +838,102 @@ function Update-OutfitList {
     foreach ($o in (Get-OutfitCandidates $assetsBox.Text)) { [void]$outfitBox.Items.Add($o); [void]$comboList.Items.Add($o) }
     $outfitBox.SelectedIndex = 0
 }
+# ---------------------------------------------------------------- extra parts list
+
+$script:partItems = @()
+$script:partsLoading = $false
+$script:partChoices = @(Get-PartChoices)
+# Files added one by one are meant for this avatar, so they start ticked; a folder can hold a whole collection.
+$script:partsJustAdded = @()
+function Update-PartList {
+    $script:partsLoading = $true
+    try {
+        [void]$partGrid.EndEdit()
+        $partGrid.Rows.Clear()
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+        $script:partItems = @(Get-PartCandidates $assetsBox.Text @($partPaths.Items | ForEach-Object { [string]$_ }))
+        foreach ($i in $script:partItems) {
+            $saved = $script:partChoices | Where-Object { $_.avatar -eq $assetsBox.Text -and $_.path -eq $i.Path } | Select-Object -First 1
+            # In the avatar folder ears and tails were always added to the Full scene; that stays until changed.
+            $use = if ($saved) { [bool]$saved.use } else { -not $i.Extra -and $i.Slots -ne 'hair' -or $script:partsJustAdded -contains $i.Path }
+            $slots = if ($saved) { [string]$saved.slots } else { $i.Slots }
+            $mode = if ($saved -and $PartModes.Contains([string]$saved.mode)) { [string]$saved.mode } elseif ($i.Slots -eq 'hair') { 'replace' } elseif ($i.Extra) { 'add' } else { 'full' }
+            $label = Get-SlotLabel $slots
+            if (-not $partSlotOf.Contains($label)) { $partSlotOf[$label] = $slots; [void]$partGrid.Columns['slot'].Items.Add($label) }
+            $n = $partGrid.Rows.Add($use, $i.Name, $i.Where, $label, $PartModes[$mode])
+            $partGrid.Rows[$n].Tag = $i
+            foreach ($cell in 'name', 'where') { $partGrid.Rows[$n].Cells[$cell].ToolTipText = $i.Path }
+        }
+    } finally { $script:partsLoading = $false; [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default }
+}
+function Get-PartRow($row) {
+    $mode = @($PartModes.Keys | Where-Object { $PartModes[$_] -eq [string]$row.Cells['mode'].Value })[0]
+    [pscustomobject]@{ avatar = $assetsBox.Text; path = $row.Tag.Path; use = [bool]$row.Cells['use'].Value; slots = $partSlotOf[[string]$row.Cells['slot'].Value]; mode = $mode }
+}
+$partGrid.Add_CurrentCellDirtyStateChanged({ if ($partGrid.IsCurrentCellDirty) { [void]$partGrid.CommitEdit([System.Windows.Forms.DataGridViewDataErrorContexts]::Commit) } })
+$partGrid.Add_DataError({ param($s, $e) $e.ThrowException = $false })
+$partGrid.Add_CellValueChanged({
+    param($s, $e)
+    if ($script:partsLoading -or $e.RowIndex -lt 0) { return }
+    $row = $partGrid.Rows[$e.RowIndex]
+    $script:partsLoading = $true
+    try {
+        # Only a known body part has something to replace.
+        $slot = [string]$row.Cells['slot'].Value; $mode = [string]$row.Cells['mode'].Value
+        if ($mode -eq $PartModes['replace'] -and -not $partSlotOf[$slot]) { $row.Cells['mode'].Value = $PartModes['add'] }
+    } finally { $script:partsLoading = $false }
+    $choice = Get-PartRow $row
+    $script:partChoices = @($script:partChoices | Where-Object { $_.avatar -ne $choice.avatar -or $_.path -ne $choice.path }) + $choice
+    Save-PartChoices $script:partChoices
+})
+# The tick boxes match the rest of the window (purple with a yellow tick).
+$partGrid.Add_CellPainting({
+    param($s, $e)
+    if ($e.RowIndex -lt 0 -or $e.ColumnIndex -ne 0) { return }
+    $e.PaintBackground($e.CellBounds, $false)
+    $p = Get-Palette; $g = $e.Graphics
+    $x = $e.CellBounds.X + [int](($e.CellBounds.Width - 14) / 2); $y = $e.CellBounds.Y + [int](($e.CellBounds.Height - 14) / 2)
+    $on = [bool]$e.FormattedValue
+    $fill = New-Object System.Drawing.SolidBrush $(if ($on) { $p.Accent } else { $p.Field })
+    $pen = New-Object System.Drawing.Pen $(if ($on) { $p.Highlight } else { $p.Lavender }), 1.5
+    $g.FillRectangle($fill, $x, $y, 14, 14); $g.DrawRectangle($pen, $x, $y, 14, 14)
+    if ($on) {
+        $tick = New-Object System.Drawing.Pen $p.Highlight, 2
+        $g.DrawLines($tick, [System.Drawing.Point[]]@((New-Object System.Drawing.Point(($x + 3), ($y + 7))), (New-Object System.Drawing.Point(($x + 6), ($y + 10))), (New-Object System.Drawing.Point(($x + 11), ($y + 4)))))
+        $tick.Dispose()
+    }
+    $fill.Dispose(); $pen.Dispose()
+    $e.Handled = $true
+})
+function Add-PartPath([string[]]$paths) {
+    foreach ($p in $paths) { if ($p -and -not $partPaths.Items.Contains($p)) { [void]$partPaths.Items.Add($p) } }
+    $settings.extraPartPaths = @($partPaths.Items | ForEach-Object { [string]$_ }); Save-Settings
+    Update-PartList
+}
+$partAddDir.Add_Click({ $r = Select-Folder ''; if ($r) { Add-PartPath @($r) } })
+$partAddFile.Add_Click({
+    $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true
+    $d.Filter = 'Avatar parts (*.unitypackage;*.zip)|*.unitypackage;*.zip'
+    if ($d.ShowDialog() -eq 'OK') { $script:partsJustAdded += @($d.FileNames); Add-PartPath @($d.FileNames) }
+})
+$partRemove.Add_Click({
+    if ($partPaths.SelectedIndex -lt 0) { Show-Message 'Select the folder or file to remove in the list first.' | Out-Null; return }
+    $partPaths.Items.RemoveAt($partPaths.SelectedIndex); Add-PartPath @()
+})
+# The ticked parts, and the ones in the avatar folder that were unticked (those would be added otherwise).
+function Save-PartsForBuild {
+    [void]$partGrid.EndEdit()
+    $parts = @(foreach ($row in $partGrid.Rows) {
+        $c = Get-PartRow $row
+        if ($c.use) { [ordered]@{ path = $c.path; slots = $c.slots; mode = $c.mode } }
+        elseif (-not $row.Tag.Extra) { [ordered]@{ path = $c.path; slots = $c.slots; mode = 'skip' } }
+    })
+    if (-not $parts.Count) { return '' }
+    $file = Join-Path $env:TEMP ("Mouseembler-parts-{0:yyyyMMdd-HHmmss}.json" -f (Get-Date))
+    (@{ parts = $parts } | ConvertTo-Json -Depth 4) | Set-Content $file -Encoding utf8
+    return $file
+}
+
 # ---------------------------------------------------------------- shader picker and lock
 
 $script:shaderChoices = @()
@@ -844,10 +996,11 @@ $nameBox.Add_TextChanged({ $script:shaderUnlocked = $false; $script:replaceShade
 
 $assetsBox.Add_TextChanged({
     if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
-    if ($assetsBox.Text -and (Test-Path $assetsBox.Text)) { $settings.assetsFolder = $assetsBox.Text; Save-Settings; Update-OutfitList }
+    if ($assetsBox.Text -and (Test-Path $assetsBox.Text)) { $settings.assetsFolder = $assetsBox.Text; Save-Settings; Update-OutfitList; Update-PartList }
 })
 if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
 Update-OutfitList
+Update-PartList
 Update-ShaderList
 Update-ShaderLock
 Update-MainInfo
@@ -997,6 +1150,8 @@ $buildBtn.Add_Click({
     if (-not $texBox.Checked) { $argsList += '-NoTextureLimits' }
     $argsList += '-Ranks'; $argsList += ($ranks -join ',')
     if ($vrmApps.Count) { $argsList += '-Vrm'; $argsList += ($vrmApps -join ',') }
+    $partsForBuild = Save-PartsForBuild
+    if ($partsForBuild) { $argsList += '-Parts'; $argsList += "`"$partsForBuild`"" }
     if ($comboList.CheckedItems.Count -ge 2) {
         $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
     }
