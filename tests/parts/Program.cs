@@ -131,6 +131,16 @@ Check("all found", Set(MaterialLinks.Missing(outfit, new[] { mats, texs }, nowhe
 Check("PSD package", MaterialLinks.IsPsdOnly("Neol Bear_PSD.unitypackage"), true);
 Check("materials with PSD", MaterialLinks.IsPsdOnly("Neol Bear_mat&psd.unitypackage"), false);
 Check("materials package", MaterialLinks.IsPsdOnly("Neol Bear_mat&tex.unitypackage"), false);
+LibraryItem Item(string path, AssetKind kind, params string[] bases) =>
+    new LibraryItem { relativePath = path, fileName = Path.GetFileName(path), extension = Path.GetExtension(path), kind = kind, bases = bases.ToList() };
+var aurora = Item("Outfits/Lady Aurora/1_Lady Aurora_Kaguya.unitypackage", AssetKind.Outfit, "Kaguya");
+bool May(LibraryItem i, bool noPrefab = false) => MaterialLinks.MayHoldMaterials(i, aurora, "Kaguya", noPrefab);
+Check("unnamed outfit-like package beside the part", May(Item("Outfits/Lady Aurora/3_Lady Aurora_Resources.unitypackage", AssetKind.Outfit)), true);
+Check("unnamed outfit in another folder", May(Item("Outfits/Other/Other.unitypackage", AssetKind.Outfit)), false);
+Check("same, but known to have no prefab", May(Item("Outfits/Other/Other.unitypackage", AssetKind.Outfit), true), true);
+Check("beside, but for another avatar", May(Item("Outfits/Lady Aurora/2_Lady Aurora_Karin.unitypackage", AssetKind.Outfit, "Karin")), false);
+Check("the part itself", May(aurora), false);
+Check("texture package elsewhere", May(Item("Textures/t.unitypackage", AssetKind.Texture)), true);
 Check("same folder is nearer", MaterialLinks.SharedFolders("Kaguya/Outfits/A/a.zip", "kaguya/Outfits/A/m.zip") > MaterialLinks.SharedFolders("Kaguya/Outfits/A/a.zip", "Kaguya/Outfits/B/m.zip"), true);
 
 Console.WriteLine(failed == 0 ? "All part checks passed." : $"{failed} check(s) failed.");

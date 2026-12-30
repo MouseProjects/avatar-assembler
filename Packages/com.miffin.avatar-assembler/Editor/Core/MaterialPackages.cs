@@ -25,6 +25,8 @@ namespace Miffin.AvatarAssembler
         private readonly List<Candidate> _candidates = new List<Candidate>();
         private readonly Dictionary<string, MaterialLinks> _read = new Dictionary<string, MaterialLinks>();
         private readonly List<MaterialLinks> _base;
+        private readonly string _baseId;
+        private readonly HashSet<LibraryItem> _noPrefab;
         private readonly string _otherShader;
         private readonly Action<string> _log;
 
@@ -32,17 +34,12 @@ namespace Miffin.AvatarAssembler
         public MaterialPackages(string baseId, List<LibraryItem> items, List<LibraryItem> noPrefab, List<string> basePackages, string shaderFamily, Action<string> log)
         {
             _log = log;
+            _baseId = baseId;
+            _noPrefab = new HashSet<LibraryItem>(noPrefab);
             _otherShader = string.IsNullOrEmpty(shaderFamily) ? null : shaderFamily.StartsWith("poi", StringComparison.OrdinalIgnoreCase) ? "liltoon" : "poi";
             _base = basePackages.Select(ReadFile).ToList();
             foreach (var i in items)
             {
-                if (i.partMode == PartMode.Skip) continue;
-                if (i.bases.Count > 0 && !i.bases.Contains(baseId, StringComparer.OrdinalIgnoreCase)) continue;
-                if (i.kind != AssetKind.Texture && i.kind != AssetKind.Unknown && !noPrefab.Contains(i))
-                {
-                    // An outfit's zip can hold its materials next to the package for each avatar.
-                    if (!i.IsZip || i.innerPackages.Count < 2 || (i.kind != AssetKind.Outfit && i.kind != AssetKind.Accessory)) continue;
-                }
                 if (!i.IsZip) _candidates.Add(new Candidate { item = i });
                 else foreach (var inner in i.innerPackages) _candidates.Add(new Candidate { item = i, inner = inner });
             }
@@ -64,6 +61,7 @@ namespace Miffin.AvatarAssembler
             if (missing.Count == 0) return result;
 
             foreach (var near in _candidates
+                         .Where(c => MaterialLinks.MayHoldMaterials(c.item, part, _baseId, _noPrefab.Contains(c.item)))
                          .GroupBy(c => c.item == part ? int.MaxValue : MaterialLinks.SharedFolders(part.relativePath, c.item.relativePath))
                          .OrderByDescending(g => g.Key))
             {
