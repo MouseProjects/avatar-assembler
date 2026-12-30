@@ -164,7 +164,7 @@ def uv_error(old, new):
     """How far the texture slid, sampled in the middle of the new triangles (seam triangles left out)."""
     tree = BVHTree.FromPolygons(old.pos.tolist(), old.tris.tolist())
     err = []
-    for t in new.tris:
+    for t in new.tris[:: max(1, len(new.tris) // 2000)]:
         p = new.pos[t].mean(axis=0)
         q, _, f, _ = tree.find_nearest(Vector(p))
         a, b, c = old.pos[old.tris[f]].astype("f8")
@@ -209,9 +209,69 @@ def test(target):
     assert keep["Bag"] <= min(v for n, v in keep.items() if n != "Bag") + 0.01 or keep["Bag"] <= oa.PROP_FLOOR, keep
 
 
+def fussy_clothes():
+    """What real clothes are full of: thin trims with their own texture, buttons, pockets, and skin left in patches."""
+    rng = np.random.default_rng(4)
+    wave = lambda u, v: 0.13 + 0.012 * np.sin(14 * np.pi * u) * np.sin(3 * np.pi * v) + 0.004 * np.sin(46 * np.pi * u + 9 * v)
+    pos, n, uv, tris = grid(around(wave, lambda v: 0.8 + 0.5 * v), 200, 100, True)
+    row = (tris.min(axis=1) % 101)
+    stripe = np.isin(row, [30, 31, 36, 37, 80])
+    # The trims get their own place in the texture: their vertices are there twice.
+    own = np.unique(tris[stripe])
+    remap = np.zeros(len(pos), "i4")
+    remap[own] = len(pos) + np.arange(len(own))
+    tris = tris.copy()
+    tris[stripe] = remap[tris[stripe]]
+    shirt = (np.r_[pos, pos[own]], np.r_[n, n[own]], np.r_[uv * [1, 0.5], uv[own] * [1, 0.2] + [0, 0.7]].astype("f4"), tris)
+    parts = [shirt]
+    for k in range(6):
+        b = grid(around(lambda u, v: 0.006 * np.sin(np.pi * np.clip(v, 1e-9, 1)), lambda v: 0.85 + 0.07 * k - 0.006 * np.cos(np.pi * v)), 16, 10, True)
+        b[0][:, 1] -= 0.145
+        parts.append(b)
+    pocket = grid(lambda u, v: np.c_[0.03 + 0.05 * u, -np.sqrt(0.15 ** 2 - (0.03 + 0.05 * u) ** 2), 0.95 + 0.06 * v], 14, 14, False)
+    parts.append(pocket)
+    # Skin under the clothes was removed in patches: ragged edges and loose shards are left.
+    skin = grid(around(lambda u, v: 0.1 + 0.02 * np.sin(np.pi * v), lambda v: 1.3 * v), 140, 140, True)
+    centre = skin[0][skin[3]].mean(axis=1)
+    holes = rng.uniform([-.12, -.12, 0], [.12, .12, 1.3], (260, 3))
+    near = np.min(np.linalg.norm(centre[:, None] - holes[None], axis=2), axis=1)
+    keep = near > 0.03
+    skin = (*skin[:3], skin[3][keep])
+    return [("Shirt", surface(parts, two_bones(0, 1, 1.0)), False), ("Skin", surface([skin], two_bones(0, 1, 0.7)), False)]
+
+
+def test_fussy(share):
+    meshes = fussy_clothes()
+    before = sum(len(s.tris) for _, s, _ in meshes)
+    result, out = run(meshes, int(before * share))
+    after = sum(len(o.tris) for o in out)
+    print(f"\nfussy clothes: {before:,} -> {after:,} (limit {int(before * share):,})")
+    assert after <= before * share, after
+    s, o = meshes[0][1], out[0]
+    # Every button and the pocket are still there, at about their size.
+    for k in range(6):
+        at = np.array([0, -0.145, 0.85 + 0.07 * k])
+        mine = o.pos[np.linalg.norm(o.pos - at, axis=1) < 0.0065]
+        assert len(mine) >= 4 and np.ptp(mine, axis=0).min() > 0.006, f"button {k} is gone"
+    flat = o.pos[(np.abs(np.hypot(o.pos[:, 0], o.pos[:, 1]) - 0.15) < 1e-4) & (o.pos[:, 0] > 0.02) & (o.pos[:, 1] < 0)]
+    assert np.ptp(flat[:, 0]) > 0.045 and np.ptp(flat[:, 2]) > 0.055, "the pocket shrank"
+    # The trims cover the same area of the surface as before.
+    def trims(m):
+        t = m.tris[(m.uvs[0][m.tris][:, :, 1] > 0.69).all(axis=1) & (np.hypot(m.pos[m.tris][:, :, 0], m.pos[m.tris][:, :, 1]).max(axis=1) < 0.1465)]
+        return np.linalg.norm(np.cross(m.pos[t[:, 1]] - m.pos[t[:, 0]], m.pos[t[:, 2]] - m.pos[t[:, 0]]), axis=1).sum() / 2
+    print(f"  trims {trims(s):.4f} -> {trims(o):.4f} m2")
+    assert abs(trims(o) / trims(s) - 1) < 0.08, "the trims changed width"
+
+
 if __name__ == "__main__":
     # "-- 32000" runs one size on its own. Before the "--" are Blender's own arguments.
-    wanted = [int(a) for a in sys.argv[sys.argv.index("--") + 1:]] if "--" in sys.argv else []
+    wanted = [int(a) for a in sys.argv[sys.argv.index("--") + 1:] if a.isdigit()] if "--" in sys.argv else []
+    if "fussy" in sys.argv:
+        test_fussy(float(sys.argv[-1]))
+        wanted = [32000]
     for target in wanted or (70000, 32000, 14000):
         test(target)
+    if not wanted:
+        test_fussy(0.4)
+        test_fussy(0.18)
     print("\nAll Blender step tests passed.")

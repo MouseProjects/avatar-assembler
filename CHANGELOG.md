@@ -9,7 +9,8 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - **Blender reduces the ranked scenes.** Build avatar now runs Blender by itself, in the background, to bring the avatar
   down to each rank's triangle limit. There is nothing to do in Blender. Seams are welded before reducing, faces and
   hands keep more detail, the neck and other places where two meshes meet stay lined up, and every mesh is checked for
-  holes against the original. A mesh that would get a hole keeps more triangles and the others make up for it.
+  holes, vanished pieces and shifted trims against the original. Spots that go wrong are kept as they were. If the limit
+  can't be reached without a hole, the scene stays over it and the report says so.
   Props are still cut first, and the imported avatar is still never changed.
 - A Blender on the PC is used when it is 5.2 or newer. Without one, the build downloads Blender once from blender.org
   (about 400 MB, kept in `%LOCALAPPDATA%\Mouseembler`). If Blender can't be used, Meshia reduces the scene as before.

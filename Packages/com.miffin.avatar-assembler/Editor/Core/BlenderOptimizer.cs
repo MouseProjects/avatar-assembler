@@ -26,6 +26,9 @@ namespace Miffin.AvatarAssembler
         /// <summary>blender.exe, set by the automatic build. Empty: this step is off.</summary>
         public static string BlenderPath = "";
 
+        /// <summary>The avatar this step reduced last. Meshia leaves it alone: a second pass would undo the hole checks.</summary>
+        public static GameObject Reduced { get; private set; }
+
         private const int TimeoutMinutes = 30;
         private const string Script = "Packages/com.miffin.avatar-assembler/Blender~/optimize_avatar.py";
 
@@ -77,6 +80,7 @@ namespace Miffin.AvatarAssembler
 
         public void Process(AssembleContext ctx)
         {
+            Reduced = null;
             var rank = RankContext.Current;
             if (rank == null || rank.Unlimited || string.IsNullOrEmpty(BlenderPath)) return;
             var renderers = PropRules.Meshes(ctx.root);
@@ -120,6 +124,7 @@ namespace Miffin.AvatarAssembler
                     EditorUtility.SetDirty(renderer);
                 }
                 AssetDatabase.SaveAssets();
+                Reduced = ctx.root;
 
                 var after = result.triangles + fixedTriangles;
                 ctx.result.Add(CheckSeverity.Ok,
@@ -127,7 +132,7 @@ namespace Miffin.AvatarAssembler
                 foreach (var m in result.meshes.Where(m => !string.IsNullOrEmpty(m.note)))
                     ctx.result.Add(CheckSeverity.Info, $"Blender, {usable[m.id].name}: {m.note}.");
                 if (after > rank.triangles)
-                    ctx.result.Add(CheckSeverity.Warning, $"Blender stopped at {after:N0} triangles to avoid holes; Meshia takes off the rest.");
+                    ctx.result.Add(CheckSeverity.Warning, $"Blender stopped at {after:N0} triangles, over the limit of {rank.triangles:N0}: going lower would make holes. The scene may land a rank lower.");
             }
             catch (Exception e)
             {
@@ -136,7 +141,9 @@ namespace Miffin.AvatarAssembler
             }
             finally
             {
-                try { Directory.Delete(temp, true); } catch (Exception) { /* left for Windows to clean up */ }
+                // Set MOUSEEMBLER_KEEP_BLENDER=1 to keep the files and run the script on them by hand.
+                if (Environment.GetEnvironmentVariable("MOUSEEMBLER_KEEP_BLENDER") == "1") Debug.Log("[Avatar Assembler] Blender: files kept in " + temp);
+                else try { Directory.Delete(temp, true); } catch (Exception) { /* left for Windows to clean up */ }
             }
         }
 
