@@ -107,7 +107,7 @@ def avatar():
     ]
 
 
-def run(meshes, target):
+def run(meshes, target, foot=()):
     folder = tempfile.mkdtemp()
     job = {"height": 1.6, "targetTriangles": target, "meshes": []}
     for i, (name, s, prop) in enumerate(meshes):
@@ -123,7 +123,7 @@ def run(meshes, target):
                 f.write(np.array([len(index)], "<i4").tobytes() + index.tobytes() + d.tobytes() + n.tobytes())
         job["meshes"].append({"id": i, "name": name, "prop": prop, "input": f"in_{i}.bin", "vertexCount": len(s.pos),
                               "hasNormals": True, "hasColors": True, "hasWeights": True, "uvChannels": [{"size": 2}],
-                              "subMeshIndexCounts": counts, "detailBones": [], "shapeFrames": [{} for _ in s.shapes]})
+                              "subMeshIndexCounts": counts, "detailBones": [], "leftFoot": list(foot), "shapeFrames": [{} for _ in s.shapes]})
     with open(os.path.join(folder, "job.json"), "w") as f:
         json.dump(job, f)
     oa.main(os.path.join(folder, "job.json"))
@@ -284,25 +284,55 @@ def test_face(share):
 
 
 def test_layers(share):
-    """A foot in a shoe with 2 mm of room: it may not show through once both are reduced."""
+    """A foot in a stocking in a shoe with a lining, under 1 mm apart. The reduced shoe is dented by 2 mm on one side, as
+    real ones are: the inner ones show then, and may not once the step that keeps them under it has run."""
     bumpy = lambda u, v: 0.045 + 0.012 * np.sin(4 * np.pi * u) * np.sin(np.pi * v) + 0.004 * np.sin(18 * np.pi * u + 5 * v)
-    foot = grid(around(bumpy, lambda v: 0.3 * v), 160, 90, True)
-    shoe = grid(around(lambda u, v: bumpy(u, 0.1 + 0.4 * v) + 0.002, lambda v: 0.03 + 0.12 * v), 160, 40, True)
-    meshes = [("Stocking", surface([foot], two_bones(0, 1, 0.2)), False), ("Shoe", surface([shoe], two_bones(0, 0, 0)), False)]
-    before = sum(len(s.tris) for _, s, _ in meshes)
-    result, out = run(meshes, int(before * share))
-    o, s = out
-    tree = BVHTree.FromPolygons(s.pos.tolist(), s.tris.tolist())
-    outside = lambda p: (lambda h: h[0] is not None and (Vector(p) - h[0]).dot(h[1]) * np.sign(h[1].dot(Vector((h[0].x, h[0].y, 0)))) > 0.0003)(tree.find_nearest(Vector(p), 0.008))
-    # Points all over the stocking where the shoe covers it, clear of the shoe's rims.
-    rng = np.random.default_rng(1)
-    t = o.tris[rng.integers(0, len(o.tris), 6000)]
-    b = rng.dirichlet([1, 1, 1], 6000)
-    p = np.einsum("ij,ijk->ik", b, o.pos[t])
-    p = p[(p[:, 2] > 0.036) & (p[:, 2] < 0.144)]
-    out_share = np.mean([outside(q) for q in p.tolist()])
-    print(f"\nlayers at {share:.0%}: {out_share:.2%} of the covered stocking shows through the shoe")
-    assert out_share < 0.01
+    leg = lambda inset: grid(around(lambda u, v: bumpy(u, v) - inset, lambda v: 0.3 * v), 160, 90, True)
+    low = lambda out: grid(around(lambda u, v: bumpy(u, 0.1 + 0.4 * v) + out, lambda v: 0.03 + 0.12 * v), 160, 40, True)
+    lining = [a.copy() for a in low(0.0004)]
+    lining[1], lining[3] = -lining[1], lining[3][:, ::-1]
+    skin = surface([leg(0.0007)], two_bones(0, 1, 0.2))
+    skin.pos[:, 0] += np.clip(skin.pos[:, 2] - 0.25, 0, None).astype("f4") * 3        # the knee is posed in the scene
+    meshes = [("Skin", skin, False), ("Stocking", surface([leg(0)], two_bones(0, 1, 0.2)), False),
+              ("Shoe", surface([low(0.0007), lining], two_bones(0, 0, 0)), False)]
+    limit = int(sum(len(s.tris) for _, s, _ in meshes) * share)
+    tuck = oa.tuck
+
+    def reduced(foot, step):
+        def dent(works, results, height):
+            me = results[id(works[2])]["object"].data
+            for v in me.vertices:
+                out = Vector((v.co.x, v.co.y, 0)).normalized()
+                v.co -= out * 0.002 * max(0.0, out.x)
+            step(works, results, height)
+        oa.tuck = dent
+        try:
+            return run(meshes, limit, foot)[1]
+        finally:
+            oa.tuck = tuck
+
+    def shows(inner, over):
+        front = (np.einsum("ij,ij->i", over.pos[over.tris].mean(axis=1)[:, :2], over.normal[over.tris].mean(axis=1)[:, :2]) > 0)
+        tree = BVHTree.FromPolygons(over.pos.tolist(), over.tris[front].tolist())
+        # Points all over the inner one where the shoe covers it, clear of the shoe's rims.
+        rng = np.random.default_rng(1)
+        t = inner.tris[rng.integers(0, len(inner.tris), 6000)]
+        p = np.einsum("ij,ijk->ik", rng.dirichlet([1, 1, 1], 6000), inner.pos[t])
+        seen = []
+        for q in map(Vector, p[(p[:, 2] > 0.036) & (p[:, 2] < 0.144)].tolist()):
+            at, n, _, _ = tree.find_nearest(q)
+            seen.append((q - at).dot(n) * np.sign(n.dot(Vector((at.x, at.y, 0)))) > 0.0003)
+        return np.mean(seen)
+
+    off = reduced([0], lambda *_: None)
+    elsewhere = reduced([], tuck)
+    assert all(np.array_equal(a.pos, b.pos) for a, b in zip(off, elsewhere)), "layers away from the feet were moved"
+    on = reduced([0], tuck)
+    assert np.array_equal(on[2].pos, off[2].pos), "the shoe was moved"
+    for name, i, j in (("stocking through shoe", 1, 2), ("skin through shoe", 0, 2), ("skin through stocking", 0, 1)):
+        before, after = shows(off[i], off[j]), shows(on[i], on[j])
+        print(f"layers at {share:.0%}: {name} {before:.2%} -> {after:.2%}")
+        assert after < 0.01 and (before > 0.1 or j == 1), name
 
 
 def test_fussy(share):
