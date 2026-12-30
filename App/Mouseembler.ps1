@@ -684,14 +684,14 @@ $info = New-Text $card '' 390 104 'muted' ($W - 406)
 $cardS = New-Card $body 'Shader' 20 178 $W 154
 New-Text $cardS 'Every material in the project is converted to this shader. Poiyomi Pro is paid: you choose the folder with your own copy.' 16 40 'muted' ($W - 32) | Out-Null
 $shaderBox = New-Object System.Windows.Forms.ComboBox
-$shaderBox.DropDownStyle = 'DropDownList'; $shaderBox.Location = New-Object System.Drawing.Point(16, 58); $shaderBox.Width = 420
+$shaderBox.DropDownStyle = 'DropDownList'; $shaderBox.Location = New-Object System.Drawing.Point(16, 62); $shaderBox.Width = 420
 $cardS.Controls.Add($shaderBox)
 $lockBtn = New-Object System.Windows.Forms.Button
-$lockBtn.Location = New-Object System.Drawing.Point(444, 56); $lockBtn.Size = New-Object System.Drawing.Size(34, 27)
+$lockBtn.Location = New-Object System.Drawing.Point(444, 60); $lockBtn.Size = New-Object System.Drawing.Size(34, 27)
 $lockBtn.FlatStyle = 'Flat'; $lockBtn.FlatAppearance.BorderSize = 0; $lockBtn.Tag = 'lock'; $lockBtn.Cursor = [System.Windows.Forms.Cursors]::Hand
 $lockBtn.Font = New-Object System.Drawing.Font('Segoe UI Emoji', 11)
 $cardS.Controls.Add($lockBtn)
-$lockNote = New-Text $cardS '' 488 62 'muted' ($W - 504)
+$lockNote = New-Text $cardS '' 488 66 'muted' ($W - 504)
 $tip = New-Object System.Windows.Forms.ToolTip
 # The look: presets the shader's authors ship with it, put on each scene's own material copies.
 New-Text $cardS 'Look' 16 98 'text' | Out-Null

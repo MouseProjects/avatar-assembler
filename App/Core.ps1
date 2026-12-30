@@ -97,7 +97,7 @@ function Test-PoiyomiProPackage([string]$file) {
             if ($name -match '(^|/)pathname$' -and $left -gt 0 -and $left -le $buf.Length) {
                 if ((& $read $left) -ne $left) { return $false }
                 $path = [Text.Encoding]::UTF8.GetString($buf, 0, $size).Split("`n")[0]
-                if ($path -match '(/Pro/|Poiyomi Pro)[^/]*.*\.shader\s*$') { return $true }
+                if ($path -match '(^|/)Poiyomi Pro[^/]*\.shader\s*$') { return $true }
                 continue
             }
             while ($left -gt 0) {
