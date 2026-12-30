@@ -286,8 +286,9 @@ def test_face(share):
 
 
 def test_mouth_line(share):
-    """A mouth drawn as a half-millimetre row of dark triangles beside the pink inside of the mouth, a nose mark, and
-    eyes full of thin lines: the mouth and the nose are still there, also when the mouth opens."""
+    """A mouth drawn as a half-millimetre row of dark triangles, with a texture seam between it and the pink inside of
+    the mouth, long slivers behind it, a nose mark that lies on the skin as a piece of its own, and eyes full of thin
+    lines: the mouth and the nose are still there, also when the mouth opens."""
     ys = np.sort(np.r_[np.linspace(0, 1, 90), 0.35, 0.3555])          # that row is 0.0005 m high
     v_of = np.linspace(0, 1, len(ys))
 
@@ -307,17 +308,42 @@ def test_mouth_line(share):
             return i, d, d * 0
         return f
 
-    s = surface([face], two_bones(1, 2, 1.0), [opens(k) for k in range(8)])
+    slivers = []
+    for k in range(15):
+        z = 1.413 + 0.0008 * k
+        pos = np.array([[-0.0134, -0.09, z], [0.0134, -0.09, z + 0.008], [0.0134, -0.09, z + 0.0084], [-0.0134, -0.09, z + 0.0004]], "f4")
+        slivers.append((pos, np.tile(np.array([0, -1, 0], "f4"), (4, 1)), np.array([[5, k], [6, k], [6, k + .5], [5, k + .5]], "f4"), np.array([[0, 1, 2], [0, 2, 3]], "i4")))
+    # The whole sheet twice: the part below the line uses the second copy, with its own place in the texture.
+    lower = (face[0], face[1], face[2] + np.array([2, 0], "f4"), face[3])
+    s = surface([face, lower, *slivers], two_bones(1, 2, 1.0), [opens(k) for k in range(8)])
+    count, sheet = len(face[0]), len(face[3])
     s.names = [f"vrc.v_{n}" for n in ("aa", "e", "ih", "oh", "ou", "ch", "dd", "kk")]
     uv = lambda m: m.uvs[0][m.tris][:, :, :2]
-    at = uv(s).mean(axis=1)
+    at = uv(s)[:sheet].mean(axis=1)
     x, z = 0.12 * (at[:, 0] - 0.5), 0.09 * np.interp(at[:, 1], v_of, ys)
     line = (z > 0.0315) & (z < 0.031995) & (np.abs(x) < 0.0135)
     nose = (np.abs(x) < 0.0015) & (np.abs(z - 0.052) < 0.0012)
-    s.paint = np.tile(np.array([1, 0.85, 0.8, 1], "f4"), (len(s.tris), 1))
+    s.paint = np.tile(np.array([1, 0.85, 0.8, 1], "f4"), (sheet, 1))
     s.paint[(z > 0.027) & (z < 0.0315) & (np.abs(x) < 0.0135)] = [0.8, 0.4, 0.4, 1]
     s.paint[(z > 0.06) & (z < 0.075) & (np.abs(x) > 0.012) & (np.floor(at[:, 1] * (len(ys) - 1)) % 2 == 0)] = [0.2, 0.2, 0.5, 1]
     s.paint[line | nose] = [0.3, 0.1, 0.1, 1]
+    # The nose mark has its own copy of its points, a hair in front of the skin.
+    mark = s.tris[:sheet][nose].copy()
+    s.paint[nose] = [1, 0.85, 0.8, 1]
+    below = z < 0.0315
+    tris = s.tris[:sheet].copy()
+    tris[below] += count
+    s.tris = np.concatenate([tris, mark + len(s.pos), s.tris[2 * sheet:]])
+    s.paint = np.concatenate([s.paint, np.tile([0.3, 0.1, 0.1, 1], (len(mark), 1)), np.tile([[0.9, 0.2, 0.5, 1], [0.3, 0.1, 0.4, 1]], (15, 1))[np.repeat(np.arange(15), 2)]]).astype("f4")
+    s.material = np.zeros(len(s.tris), "i8")
+    double = lambda a: np.concatenate([a, a])
+    s.pos, s.normal, s.color, s.bone_index, s.bone_weight, s.uvs = double(s.pos), double(s.normal), double(s.color), double(s.bone_index), double(s.bone_weight), [double(u) for u in s.uvs]
+    s.pos[len(s.world):, 1] -= 0.0002
+    s.uvs[0][len(s.world):, 1] += 3
+    s.world = s.pos.copy()
+    line = np.r_[line, np.zeros(len(s.tris) - sheet, bool)]
+    nose = np.zeros(len(s.tris), bool)
+    nose[sheet:sheet + len(mark)] = True
 
     coat = grid(around(lambda u, v: 0.2 + 0.02 * np.sin(12 * np.pi * u), lambda v: v), 160, 100, True)
     meshes = [("Face", s, False), ("Coat", surface([coat], two_bones(0, 1, 0.5)), False)]

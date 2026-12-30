@@ -38,6 +38,7 @@ CLEAR = 0.0015            # and is kept at least this far under it
 PEAKS = 60                # points of a face kept in place because a blend shape moves them furthest
 FINE = 0.0012             # of avatar height: strips and specks of another colour thinner than this, such as a mouth line
 FINE_POINTS = 200         # are kept, up to this many points per face, the mouth first
+MOUTH_GAP = 0.001         # how far lips may be from where they were while the mouth is open
 LINE_ERROR = 0.0001       # and their outline may move this much
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
 # Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
@@ -250,14 +251,14 @@ def prepare(info, s):
     w.island_of_chart = np.zeros(w.chart.max() + 1, "i8")
     w.island_of_chart[w.chart] = w.island
     w.seams = seam_points(w.tri, spot)
-    w.trees = {}
+    w.trees, w.posed = {}, {}
     w.scale = float(np.ptp(w.world, axis=0).max()) / max(float(np.ptp(w.pos, axis=0).max()), 1e-9)
     return w
 
 
 # ---------------------------------------------------------------- lines drawn on a face
 
-VISEME = re.compile(r"v[_.]?(aa|ih|ou|oh|e)$|^(あ|い|う|え|お)$|^jawOpen$", re.IGNORECASE)
+VISEME = re.compile(r"(?:^|[^a-z])v[_.]?(aa|ih|ou|oh|e)$|^(あ|い|う|え|お)$|^jawOpen$", re.IGNORECASE)
 
 
 def face_share(w):
@@ -265,6 +266,11 @@ def face_share(w):
     if s.bone_index is None or w.info.get("faceBones") is None:
         return np.ones(len(s.pos))
     return (np.isin(s.bone_index, w.info["faceBones"]) * s.bone_weight).sum(axis=1)
+
+
+def talking(w):
+    """The blend shapes that open the mouth."""
+    return [i for i, f in enumerate(w.info.get("shapeFrames", [])) if VISEME.search(f.get("shape", "")) and len(w.source.shapes[i][0])]
 
 
 def thin_pieces(w, height):
@@ -341,11 +347,15 @@ def straighten(tris, poses, limit, faces, around, fixed):
         linked = lambda x: {p for t in around[x] if t in faces for p in faces[t][0]} - {x}
         if len(shared) != 2 or len(linked(u) & linked(v)) != 2:
             return None
-        own = {faces[t][1][faces[t][0].index(v)] for t in ring}
-        to = {faces[t][1][faces[t][0].index(u)] for t in shared}
-        if len(own) > 1 or len(to) > 1:
-            return None                              # a texture seam runs through here
-        new, to = {}, to.pop()
+        # Along a texture seam each side has its own Unity vertices; the triangles on either side say which goes where.
+        to = {}
+        for t in shared:
+            p, c = faces[t]
+            if to.setdefault(c[p.index(v)], c[p.index(u)]) != c[p.index(u)]:
+                return None
+        if any(faces[t][1][faces[t][0].index(v)] not in to for t in ring):
+            return None                              # a seam crosses the way
+        new = {}
         for t in ring:
             if t in shared:
                 continue
@@ -357,7 +367,7 @@ def straighten(tris, poses, limit, faces, around, fixed):
                 after = np.cross(pose[q[1]] - pose[q[0]], pose[q[2]] - pose[q[0]])
                 if before @ after <= 0.5 * np.linalg.norm(before) * np.linalg.norm(after):
                     return None
-            new[t] = (q, c[:k] + (to,) + c[k + 1:])
+            new[t] = (q, c[:k] + (to[c[k]],) + c[k + 1:])
         return shared, new
 
     while True:
@@ -413,10 +423,8 @@ def keep_lines(w, height):
     pieces = thin_pieces(w, height)
     if not pieces:
         return w
-    names = [f.get("shape", "") for f in w.info["shapeFrames"]]
-    talk = [i for i, name in enumerate(names) if VISEME.search(name)]
     poses, moves = [w.pos.astype("f8")], np.zeros(len(w.pos), bool)
-    for i in talk[:16]:
+    for i in talking(w)[:16]:
         index, dpos, _ = s.shapes[i]
         d = np.zeros((len(s.pos), 3))
         d[index] = dpos
@@ -424,11 +432,15 @@ def keep_lines(w, height):
         moves |= np.linalg.norm(d[w.vertex], axis=1) > 1e-3 * float(np.ptp(w.pos, axis=0).max())
     poses = np.stack(poses)
 
-    def order(piece):
-        thickness, length, tris = piece
-        if moves[np.unique(w.tri[tris])].mean() > 0.5:
-            return 0, -length                        # the mouth, longest line first
-        return (1 if length < 5 * FINE * height else 2), thickness       # small marks (nose), then eyes and brows
+    mouth = [moves[np.unique(w.tri[tris])].mean() > 0.5 for _, _, tris in pieces]
+    line = max((len(p[2]) for p, m in zip(pieces, mouth) if m), default=0)
+
+    def order(k):
+        """The mouth line first, then small marks (the nose), then the rest: bits inside the mouth, eyes and brows."""
+        thickness, length, tris = pieces[k]
+        if mouth[k]:
+            return 0 if len(tris) >= line * 0.2 else 2, -len(tris)
+        return 1 if length < 5 * FINE * height else 2, thickness
 
     faces = {t: (tuple(p), tuple(c)) for t, (p, c) in enumerate(zip(w.tri.tolist(), w.corner.tolist()))}
     around = [[] for _ in range(len(w.pos))]
@@ -436,10 +448,16 @@ def keep_lines(w, height):
         for x in p:
             around[x].append(t)
     kept, held = set(), [0, 0, 0]
-    for piece in sorted(pieces, key=order):
-        points = straighten(piece[2], poses, LINE_ERROR * height / w.scale, faces, around, kept)
+    spots = segments_tree(w.pos.tolist())
+    for k in sorted(range(len(pieces)), key=order):
+        kind = order(k)[0]
+        points = straighten(pieces[k][2], poses, LINE_ERROR * height / w.scale, faces, around, kept)
+        if kind == 1:
+            # A mark can lie on the skin as a piece of its own. The skin right around it stays too, or it would cover it.
+            near = {i for p in points for _, i, _ in spots.find_range(w.pos[p].tolist(), SPECK * height / w.scale)}
+            points = points | {i for i in near if any(t in faces for t in around[i])}
         if len(kept | points) <= FINE_POINTS:
-            held[order(piece)[0]] += len(points - kept)
+            held[kind] += len(points - kept)
             kept |= points
     log(f"{w.info['name']}: thin lines on the face kept with {held[0]} points at the mouth, {held[1]} for small marks, {held[2]} elsewhere")
     if not kept:
@@ -714,6 +732,43 @@ def distances(tree, points):
     return np.array([tree.find_nearest(Vector(p))[3] or 0.0 for p in points.tolist()])
 
 
+def check_mouth(w, ob, tri, island, unit, slack, bad):
+    """The same comparison with the mouth open: skin may not reach across a corner of it, and lips may not lag behind."""
+    limit = 1e-3 * float(np.ptp(w.pos, axis=0).max())
+    rest = get(ob.data.vertices, "co", len(ob.data.vertices), 3)
+    wrong = False
+    for i in talking(w)[:5]:
+        if i not in w.posed:
+            index, dpos, _ = w.source.shapes[i]
+            d = np.zeros((len(w.source.pos), 3), "f4")
+            d[index] = dpos
+            w.posed[i] = (w.pos + d[w.vertex], np.linalg.norm(d[w.vertex], axis=1) > limit, {})
+        old, moves, trees = w.posed[i]
+        now = get(ob.data.shape_keys.key_blocks[str(i)].data, "co", len(rest), 3)
+        moving = (np.linalg.norm(now - rest, axis=1) > limit)[tri].any(axis=1)
+        for k in np.unique(np.r_[island[moving], w.island[moves[w.tri].any(axis=1)]]).tolist():
+            old_faces = island_tree(w, k)[0]
+            mine = np.flatnonzero(island == k)
+            if len(mine) == 0:
+                continue                             # a speck that was allowed to go
+            if k not in trees:
+                trees[k] = tree_of(old, w.tri[old_faces])
+            t = mine[moving[mine]]
+            if len(t):
+                spots = np.concatenate([now[tri[t]].mean(axis=1), now[tri[t][:, :2]].mean(axis=1), now[tri[t][:, 1:]].mean(axis=1), now[tri[t][:, ::2]].mean(axis=1)])
+                for p in spots.tolist():
+                    _, _, face, gap = trees[k].find_nearest(Vector(p))
+                    if gap * unit > MOUTH_GAP * slack:
+                        bad[w.tri[old_faces[face]]] = wrong = True
+            points = np.unique(w.tri[old_faces])
+            points = points[moves[points]]
+            if len(points):
+                far = distances(tree_of(now, tri[mine]), old[points]) * unit > MOUTH_GAP * slack
+                bad[points[far]] = True
+                wrong |= bool(far.any())
+    return wrong
+
+
 def check(w, ob, height, slack):
     """Compares a reduced mesh with its original. Returns the original points where it went wrong, the largest gap
     (a share of the avatar's height) and what the trouble was."""
@@ -767,6 +822,9 @@ def check(w, ob, height, slack):
             for p in middle[new_faces[slid]].tolist():
                 bad[w.tri[old_faces[old_tree.find_nearest(Vector(p))[2]]]] = True
             why["a texture edge slid"] = why.get("a texture edge slid", 0) + 1
+
+    if me.shape_keys and talking(w) and check_mouth(w, ob, tri, island, unit, slack, bad):
+        why["the open mouth changed"] = 1
 
     # An open edge away from every original open edge is a hole. No slack here.
     edges = boundary_points(tri)
