@@ -328,18 +328,18 @@ function Select-MarshmallowFile {
 
 # Asks where Marshmallow PB is, or offers to buy it. Returns $true once a working location is saved.
 function Show-MarshmallowPrompt {
-    $f = New-AppForm 'Marshmallow chest physics' 620 236
+    $f = New-AppForm 'Marshmallow chest physics' 620 270
     $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
     $t = New-Text $f 'Where is your copy of Marshmallow PB?' 20 18 'text'; $t.Font = $FontCard
     $m = New-Text $f ('Pick the file you downloaded from Booth (.unitypackage or .zip), or the folder it is in. A folder also picks up the ' +
         'additional avatar presets. Mouseembler remembers it; you can change it later in Settings.') 20 48 'muted'
-    $m.AutoSize = $false; $m.Size = New-Object System.Drawing.Size(580, 40)
-    $file = New-Btn $f 'Choose file…' 20 98 140 34 'primary'
-    $folder = New-Btn $f 'Choose folder…' 170 98 140 34
-    $n = New-Text $f 'Don''t have it? It is a paid asset by wataameya, sold on Booth. Buy and download it there, then pick it here.' 20 150 'muted'
-    $n.AutoSize = $false; $n.Size = New-Object System.Drawing.Size(580, 20)
-    $buy = New-Btn $f 'Buy it on Booth…' 20 180 180 34
-    $cancel = New-Btn $f 'Cancel' 500 180 100 34
+    $m.AutoSize = $false; $m.Size = New-Object System.Drawing.Size(580, 56)
+    $file = New-Btn $f 'Choose file…' 20 114 140 34 'primary'
+    $folder = New-Btn $f 'Choose folder…' 170 114 140 34
+    $n = New-Text $f 'Don''t have it? It is a paid asset by wataameya, sold on Booth. Buy and download it there, then pick it here.' 20 164 'muted'
+    $n.AutoSize = $false; $n.Size = New-Object System.Drawing.Size(580, 38)
+    $buy = New-Btn $f 'Buy it on Booth…' 20 214 180 34
+    $cancel = New-Btn $f 'Cancel' 500 214 100 34
     $file.Add_Click({ if (Set-MarshmallowPath (Select-MarshmallowFile)) { $f.DialogResult = 'OK' } })
     $folder.Add_Click({ if (Set-MarshmallowPath (Select-Folder $settings.marshmallowPath)) { $f.DialogResult = 'OK' } })
     # The window stays open, so the file can be picked once it is bought and downloaded.
