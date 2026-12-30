@@ -209,6 +209,14 @@ namespace Miffin.AvatarAssembler
             foreach (var (name, value) in Entries(preset, "floats")) m.SetFloat(name, value.floatValue);
             foreach (var (name, value) in Entries(preset, "colors")) m.SetColor(name, value.colorValue);
             foreach (var (name, value) in Entries(preset, "vectors")) m.SetVector(name, value.vector4Value);
+            // The outline copies the main texture but not the material's tint, so a material darkened by its tint would
+            // get a line lighter than itself.
+            if (preset.FindProperty("outlineMainTex")?.boolValue == true && m.HasProperty("_OutlineColor") && m.HasProperty("_Color"))
+            {
+                var line = m.GetColor("_OutlineColor") * m.GetColor("_Color");
+                line.a = m.GetColor("_OutlineColor").a;
+                m.SetColor("_OutlineColor", line);
+            }
             // The presets add a plain beige rim, which looks washed out on strong colours. This tints it with the
             // material's own colour instead.
             if (m.HasProperty("_RimMainStrength")) m.SetFloat("_RimMainStrength", 1f);
