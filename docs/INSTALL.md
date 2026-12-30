@@ -75,7 +75,8 @@ again after a few months.
    padlock to change it. Mouseembler warns that two shaders in one project can cause errors and offers to remove the old
    one first, which is recommended.
    **Look** puts one of the shader's own presets on the avatar, for example Anime for lilToon or QuickCel for Poiyomi.
-   Leave it on **As the creators made it** to change nothing. You can pick another look on any later build. A material
+   Leave it on **As the creators made it** to change nothing. You can pick another look on any later build. Ranked scenes that pack materials together (such
+   as Good) get the shading but no outlines. A material
    that is locked in Poiyomi keeps its own look, and so does one that a menu toggle swaps in.
 4. Optional:
    - **Outfit for the Excellent and Good scenes**: the outfit those scenes wear, or **All outfits** for a folder

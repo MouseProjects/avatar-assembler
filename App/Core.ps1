@@ -73,7 +73,7 @@ $ShaderPresets = @{
         'original' = 'As the creators made it'
         'poi-lil'  = 'lilToon style (best match for Booth avatars)'
         'poi-toon' = 'QuickToon (soft toon shadows)'
-        'poi-cel'  = 'QuickCel (hard anime shadows)'
+        'poi-cel'  = 'QuickCel (crisp but subtle shadows)'
         'poi-flat' = 'QuickFlat (even, no shadows)'
         'poi-wrap' = 'QuickWrap (soft, rounded light)'
     }

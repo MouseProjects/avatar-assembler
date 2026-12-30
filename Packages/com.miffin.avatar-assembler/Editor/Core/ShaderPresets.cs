@@ -59,6 +59,12 @@ namespace Miffin.AvatarAssembler
             @"^_(UseShadow|Shadow(?!.*LOD$).*|UseRim|Rim.*|UseBacklight|Backlight.*|BackfaceForceShadow|" +
             @"Outline(Color|LitColor|LitApplyTex|LitScale|LitOffset|LitShadowReceive|Width|FixWidth|EnableLighting|TexHSVG))$");
 
+        // Parts of the Poiyomi presets left out. They are made for one material at a time; on a whole avatar the test
+        // builds showed dark patches on skin and under hair and sleeves, white bands on clothes and pale specks. Screen space AO needs a depth
+        // texture that most worlds don't have.
+        private static readonly Regex PoiyomiSkipped = new Regex(
+            @"^_(SSAO.*|BackFace.*|EnableRim2Lighting|ClearCoatBRDF|StylizedSpecular|Shadow(2nd|3rd)?Receive|LightingCastedShadows)$");
+
         private static readonly Regex KeywordAttribute = new Regex(@"^(?<type>ThryToggle|Toggle|KeywordEnum)\s*\((?<args>.*)\)$");
 
         public static bool IsKnown(string key) => key != null && (LilToonLooks.ContainsKey(key) || PoiyomiLooks.ContainsKey(key));
@@ -113,7 +119,7 @@ namespace Miffin.AvatarAssembler
                     if (part == Part.Detail) { details++; continue; }
 
                     var copy = new Material(source) { name = source.name };
-                    if (poi != null) ApplyPoiyomi(copy, poi);
+                    if (poi != null) ApplyPoiyomi(copy, poi, key);
                     else if (part == Part.Mixed) ApplyLilToonMixed(copy, lil);
                     else ApplyLilToon(copy, lil[part]);
                     map[source] = Save(copy, source, folder);
@@ -185,10 +191,10 @@ namespace Miffin.AvatarAssembler
 
         // ------------------------------------------------------------------ lilToon
 
-        private static void ApplyLilToon(Material m, SerializedObject preset)
+        private static void ApplyLilToon(Material m, SerializedObject preset, bool outline = true)
         {
             // Outlines are a separate lilToon shader. Only the plain opaque and cutout ones are switched.
-            if (preset.FindProperty("outline")?.intValue == 1)
+            if (outline && preset.FindProperty("outline")?.intValue == 1)
             {
                 var name = m.shader.name == "lilToon" ? "Hidden/lilToonOutline"
                     : m.shader.name == "Hidden/lilToonCutout" ? "Hidden/lilToonCutoutOutline" : null;
@@ -198,17 +204,28 @@ namespace Miffin.AvatarAssembler
                     var queue = m.renderQueue;
                     m.shader = outlined;
                     m.renderQueue = queue;
-                    if (preset.FindProperty("outlineMainTex")?.boolValue == true && m.HasProperty("_OutlineTex") && m.HasProperty("_MainTex"))
-                    {
-                        m.SetTexture("_OutlineTex", m.GetTexture("_MainTex"));
-                        m.SetTextureScale("_OutlineTex", m.GetTextureScale("_MainTex"));
-                        m.SetTextureOffset("_OutlineTex", m.GetTextureOffset("_MainTex"));
-                    }
+                }
+                // Also for materials that had an outline already: without a texture their line is one flat colour, which
+                // glows on dark parts. An outline texture the creator picked stays.
+                if (preset.FindProperty("outlineMainTex")?.boolValue == true && m.HasProperty("_OutlineTex") && m.HasProperty("_MainTex") &&
+                    m.GetTexture("_OutlineTex") == null)
+                {
+                    m.SetTexture("_OutlineTex", m.GetTexture("_MainTex"));
+                    m.SetTextureScale("_OutlineTex", m.GetTextureScale("_MainTex"));
+                    m.SetTextureOffset("_OutlineTex", m.GetTextureOffset("_MainTex"));
                 }
             }
             foreach (var (name, value) in Entries(preset, "floats")) m.SetFloat(name, value.floatValue);
             foreach (var (name, value) in Entries(preset, "colors")) m.SetColor(name, value.colorValue);
             foreach (var (name, value) in Entries(preset, "vectors")) m.SetVector(name, value.vector4Value);
+            // The outline copies the main texture but not the material's tint, so a material darkened by its tint would
+            // get a line lighter than itself.
+            if (preset.FindProperty("outlineMainTex")?.boolValue == true && m.HasProperty("_OutlineColor") && m.HasProperty("_Color"))
+            {
+                var line = m.GetColor("_OutlineColor") * m.GetColor("_Color");
+                line.a = m.GetColor("_OutlineColor").a;
+                m.SetColor("_OutlineColor", line);
+            }
             // The presets add a plain beige rim, which looks washed out on strong colours. This tints it with the
             // material's own colour instead.
             if (m.HasProperty("_RimMainStrength")) m.SetFloat("_RimMainStrength", 1f);
@@ -220,13 +237,14 @@ namespace Miffin.AvatarAssembler
         /// <summary>
         /// One material for skin, hair and clothes: the skin preset's shapes (the face is what people look at), with
         /// the average of the three presets' colours, so clothes don't turn pink and the face doesn't get blue lines.
-        /// No rim or backlight, as those are made for one kind of surface.
+        /// No rim or backlight, as those are made for one kind of surface, and no outline: the masks that keep lines off
+        /// the eyes and mouth are not in the atlas.
         /// </summary>
         private static void ApplyLilToonMixed(Material m, Dictionary<Part, SerializedObject> presets)
         {
             bool Shaded(SerializedObject so) =>
                 LookEntries(so, "floats").Any(e => e.name == "_UseShadow" && e.value.floatValue > 0.5f);
-            ApplyLilToon(m, Shaded(presets[Part.Skin]) ? presets[Part.Skin] : presets[Part.Cloth]);
+            ApplyLilToon(m, Shaded(presets[Part.Skin]) ? presets[Part.Skin] : presets[Part.Cloth], outline: false);
             var colors = presets.Values.SelectMany(so => LookEntries(so, "colors"))
                 .Select(e => (e.name, color: e.value.colorValue)).ToLookup(e => e.name, e => e.color);
             foreach (var group in colors)
@@ -255,9 +273,9 @@ namespace Miffin.AvatarAssembler
 
         /// <summary>
         /// A Poiyomi preset is a material that tags each property it sets with "&lt;name&gt;_isPreset". Empty texture slots
-        /// are not copied, so masks stay. Screen space AO is left out: it needs a depth texture most worlds don't have.
+        /// are not copied, so masks stay.
         /// </summary>
-        private static void ApplyPoiyomi(Material m, Material preset)
+        private static void ApplyPoiyomi(Material m, Material preset, string key)
         {
             // Presets are saved on the Standard shader; a copy on this shader makes their values readable.
             var values = new Material(preset) { shader = m.shader };
@@ -266,7 +284,7 @@ namespace Miffin.AvatarAssembler
             {
                 var name = shader.GetPropertyName(i);
                 if (preset.GetTag(name + "_isPreset", false, "") != "true") continue;
-                if (name.StartsWith("_SSAO", StringComparison.Ordinal)) continue;
+                if (PoiyomiSkipped.IsMatch(name)) continue;
                 switch (shader.GetPropertyType(i))
                 {
                     case ShaderPropertyType.Color: m.SetColor(name, values.GetColor(name)); break;
@@ -285,6 +303,8 @@ namespace Miffin.AvatarAssembler
                         break;
                 }
             }
+            // QuickToon's full strength shadows look like soot on pale hair and skin.
+            if (key == "poi-toon" && m.HasProperty("_ShadowStrength")) m.SetFloat("_ShadowStrength", 0.6f);
             UnityEngine.Object.DestroyImmediate(values);
         }
 
