@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
 
@@ -13,7 +14,8 @@ namespace Miffin.AvatarAssembler
     /// patches of skin. Removing them fixes that and frees triangles for the parts people do see.
     /// Works on a copy of the body mesh saved in the rank's folder; the imported body is not touched.
     /// Ranked scenes only: the Full scene keeps the whole body. Clothes that a menu toggle can hide, and
-    /// see-through clothes (cutout or transparent), never hide the body.
+    /// see-through clothes (cutout or transparent), never hide the body. Skin that can be seen past the edge of the
+    /// cloth (around a bow, at the top of a sock) and all skin of the head stays as it is.
     /// </summary>
     public class HiddenSurfaceRemover : IAvatarPostProcessor
     {
@@ -46,8 +48,10 @@ namespace Miffin.AvatarAssembler
             var height = Math.Max(0.5f, smrs.Select(r => r.bounds.max.y).DefaultIfEmpty(1.4f).Max() - ctx.root.transform.position.y);
             var reach = 0.006f * height / 1.4f;
 
-            var grid = Grid(covers, reach);
-            var tuckGrid = Grid(tucks, reach);
+            // One by one: two pieces of clothing can slide apart, so each has to hide the skin on its own.
+            var coverLayers = covers.Select(c => (grid: Grid(new[] { c }, reach), cover: new SkinCover(Corners(c), reach))).ToList();
+            var tuckLayers = tucks.Select(c => (grid: Grid(new[] { c }, reach), cover: new SkinCover(Corners(c), reach))).ToList();
+            var headName = BlenderOptimizer.BoneName(ctx.root, HumanBodyBones.Head);
 
             var folder = $"{RankContext.OutputFolder ?? TargetSceneUtility.RecipeFolder(ctx.recipe)}/Hidden_{rank.name}";
             var removedTotal = 0;
@@ -57,11 +61,13 @@ namespace Miffin.AvatarAssembler
                 var (verts, normals) = Baked(body);
                 var covered = new bool[verts.Length];
                 var tucked = new bool[verts.Length];
-                for (var i = 0; i < verts.Length; i++)
+                var head = OnHead(body, headName);
+                Parallel.For(0, verts.Length, i =>
                 {
-                    covered[i] = IsCovered(verts[i], grid, reach);
-                    tucked[i] = !covered[i] && IsCovered(verts[i], tuckGrid, reach);
-                }
+                    if (head[i]) return;
+                    covered[i] = coverLayers.Any(l => IsCovered(verts[i], l.grid, reach) && l.cover.Hides(verts[i], normals[i]));
+                    tucked[i] = !covered[i] && tuckLayers.Any(l => IsCovered(verts[i], l.grid, reach) && l.cover.Hides(verts[i], normals[i]));
+                });
 
                 var source = body.sharedMesh;
                 var mesh = UnityEngine.Object.Instantiate(source);
@@ -84,7 +90,10 @@ namespace Miffin.AvatarAssembler
                     var kept = new List<int>(tris.Length);
                     for (var t = 0; t < tris.Length; t += 3)
                     {
-                        if (covered[tris[t]] && covered[tris[t + 1]] && covered[tris[t + 2]]) { removed++; continue; }
+                        int a = tris[t], b = tris[t + 1], c = tris[t + 2];
+                        // The middle too: a large triangle can reach across a gap in the cloth.
+                        if (covered[a] && covered[b] && covered[c] &&
+                            coverLayers.Any(l => l.cover.Hides((verts[a] + verts[b] + verts[c]) / 3, normals[a] + normals[b] + normals[c]))) { removed++; continue; }
                         kept.Add(tris[t]); kept.Add(tris[t + 1]); kept.Add(tris[t + 2]);
                     }
                     mesh.SetTriangles(kept, s, false);
@@ -118,12 +127,33 @@ namespace Miffin.AvatarAssembler
                 if (r.sharedMesh == null || !r.enabled || !r.gameObject.activeInHierarchy || IsEditorOnly(r.transform)) continue;
                 if (BodyName.IsMatch(r.name) && !NotBody.IsMatch(r.name) || NotCover.IsMatch(r.name)) continue;
                 if (!Opaque(r) || IsToggled(r.transform, root.transform, toggled)) continue;
-                var points = Baked(r).verts;
-                for (var s = 0; s < r.sharedMesh.subMeshCount; s++)
-                    if (r.sharedMesh.GetTopology(s) == MeshTopology.Triangles)
-                        corners.AddRange(r.sharedMesh.GetTriangles(s).Select(i => points[i]));
+                corners.AddRange(Corners(r));
             }
             return corners;
+        }
+
+        private static Vector3[] Corners(SkinnedMeshRenderer r)
+        {
+            var points = Baked(r).verts;
+            var mesh = r.sharedMesh;
+            return Enumerable.Range(0, mesh.subMeshCount).Where(s => mesh.GetTopology(s) == MeshTopology.Triangles)
+                .SelectMany(s => mesh.GetTriangles(s)).Select(i => points[i]).ToArray();
+        }
+
+        /// <summary>Which points hang mostly on the head: a hole in a face is worse than any skin showing through a mask.</summary>
+        private static bool[] OnHead(SkinnedMeshRenderer r, string headName)
+        {
+            var on = new bool[r.sharedMesh.vertexCount];
+            var weights = r.sharedMesh.boneWeights;
+            if (headName == null || weights.Length != on.Length) return on;
+            var head = r.bones.Select(b => b != null && BlenderOptimizer.IsUnder(b, headName)).ToArray();
+            float Of(int bone, float weight) => bone < head.Length && head[bone] ? weight : 0;
+            for (var i = 0; i < on.Length; i++)
+            {
+                var w = weights[i];
+                on[i] = Of(w.boneIndex0, w.weight0) + Of(w.boneIndex1, w.weight1) + Of(w.boneIndex2, w.weight2) + Of(w.boneIndex3, w.weight3) > 0.5f;
+            }
+            return on;
         }
 
         private static Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> Grid(IEnumerable<SkinnedMeshRenderer> renderers, float reach)
