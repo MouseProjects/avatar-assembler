@@ -81,7 +81,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 renderer.sharedMesh = mesh;
                 EditorUtility.SetDirty(renderer);
                 ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: took {removed:N0} triangles out of a copy of {renderer.name} that the clothes delete anyway" +
-                    (looseCount > 0 ? $", and {looseCount:N0} in small pieces that left behind inside the clothes." : "."));
+                    (looseCount > 0 ? $", and {looseCount:N0} in small pieces left over inside the clothes." : "."));
             }
         }
 
