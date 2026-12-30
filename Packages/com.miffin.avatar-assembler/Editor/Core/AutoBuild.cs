@@ -51,6 +51,8 @@ namespace Miffin.AvatarAssembler
             public string vrmCompanionVersion = "1.0";
             /// <summary>Author name written into the VRM files.</summary>
             public string vrmAuthor = "";
+            /// <summary>blender.exe that reduces the ranked scenes' triangles. Empty = Meshia does it in Unity.</summary>
+            public string blenderPath = "";
         }
 
         [Serializable]
@@ -308,6 +310,7 @@ namespace Miffin.AvatarAssembler
                 LibraryIndex.UseProjectLocalIndex();
                 AssemblerSettings.instance.faceTracking = config.faceTracking;
                 AssemblerSettings.instance.projectShader = config.shaderFamily ?? "";
+                BlenderOptimizer.BlenderPath = config.blenderPath ?? "";
                 SetupVrchatLayers();
                 if (!string.IsNullOrEmpty(config.shaderFamily))
                 {
@@ -429,6 +432,8 @@ namespace Miffin.AvatarAssembler
                             Log("RESULT " + line);
                             if (measured != null)
                                 foreach (var l in measured.lines) report.AppendLine("             " + l);
+                            foreach (var c in result.checks.Where(c => c.message.StartsWith("Blender", StringComparison.Ordinal)))
+                                report.AppendLine("             " + c.message);
                             foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);
 
                             if (!string.IsNullOrEmpty(result.scenePath)) scenes++;

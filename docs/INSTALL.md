@@ -119,6 +119,8 @@ Open **Settings** at the top right of the main window. Changes are saved as you 
 - **Package versions**: leave on **Newest compatible** (recommended) or pick a specific VRChat SDK, Modular Avatar,
   AAO or Meshia version, for example to stay on one you know works.
 - **Platforms**, and **Run setup again**.
+- **Blender**: ranked scenes are reduced with Blender, in the background. Turn it off here, or pick a blender.exe. Left empty,
+  the Blender on your PC is used (5.2 or newer); without one, the first build downloads it from blender.org (about 400 MB).
 - **VRM export**: the author name written into VRM files, and the VRM version the AI companion app reads
   (VRM 1.0 by default, or 0.x for older apps).
 
@@ -144,5 +146,6 @@ by hand if you want them gone.
 | "Could not download the … package list" | Check your internet connection. After one successful build, the saved package lists are used when offline. |
 | Install Unity seems stuck | Unity is several GB. The status line updates as Unity Hub reports progress. Its log is `%LOCALAPPDATA%\Mouseembler\unity-install.log`. |
 | A scene did not reach the rank | VRChat counts every mesh and material, including hidden outfits. The report says what is over the limit. |
+| "Blender could not reduce this scene" | The build carries on and Meshia reduces the scene inside Unity. The reason is in the same line and in `<project>\Logs\avatar-assembler-generate.log`. |
 | Windows SmartScreen blocks the installer | Click **More info > Run anyway**. |
 | Something else failed | The log in the main window says why. Unity's own logs are in `<project>\Logs`. |
