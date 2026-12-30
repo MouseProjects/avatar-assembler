@@ -31,6 +31,9 @@ namespace Miffin.AvatarAssembler.VRChat
         /// <summary>"Bouncy (Normal)", the feel a new setup gets in its inspector.</summary>
         private const int DefaultFeel = 7;
 
+        /// <summary>Where the chest wall lies among the breast's edge skin, from the back (0) to the front (1).</summary>
+        private const float EdgeDepth = .15f;
+
         // What a finished setup uses on the avatar (version 2.0.6).
         private const int PhysBones = 18, Transforms = 32, Colliders = 21, CollisionChecks = 48;
 
@@ -188,9 +191,24 @@ namespace Miffin.AvatarAssembler.VRChat
                 Set(component, "_PhysBone_collider", colliders);
             }
 
+            // Presets only know the shape that makes the chest bigger. A chest made smaller (or bigger) with another
+            // shape is measured, so hands meet it where the skin is.
+            var fitted = "";
+            var expected = Get(pick.preset, "mpb_breast_scale_0") is Vector3 s0 && Get(pick.preset, "mpb_breast_scale_100") is Vector3 s100
+                ? Mathf.Lerp(s0.x, s100.x, t01) : 0;
+            if (expected > 0 && Measure(ctx.root, pick.l, parts, ctx.root.transform.rotation * Quaternion.Euler(3, -5, 0) * Vector3.forward, out _, out var reach))
+            {
+                var factor = Mathf.Clamp(reach / .15f / expected, .5f, 1.3f);
+                if (Mathf.Abs(factor - 1) > .1f)
+                {
+                    Set(component, "_breast_scale", factor);
+                    fitted = $", scaled to {factor * 100:0}% to match this chest";
+                }
+            }
+
             left = pick.l;
             right = pick.r;
-            how = $"its own preset \"{pick.label}\", chest size {size:0}%";
+            how = $"its own preset \"{pick.label}\", chest size {size:0}%{fitted}";
             return true;
         }
 
@@ -299,7 +317,14 @@ namespace Miffin.AvatarAssembler.VRChat
 
                     var centre = full.Aggregate(Vector3.zero, (a, b) => a + b) / full.Count;
                     var tip = full.Max(p => Vector3.Dot(p, forward));
-                    var from = edge.Count >= 6 ? edge.Average(p => Vector3.Dot(p, forward)) : full.Min(p => Vector3.Dot(p, forward));
+                    // Much of the edge skin already rises onto the breast, so the chest wall is near the back of it.
+                    // On Kaguya, whose right answer is known from her presets, that is 15% of the way in.
+                    var from = full.Min(p => Vector3.Dot(p, forward));
+                    if (edge.Count >= 6)
+                    {
+                        var depths = edge.Select(p => Vector3.Dot(p, forward)).OrderBy(d => d).ToList();
+                        from = depths[(int)((depths.Count - 1) * EdgeDepth)];
+                    }
                     if (tip - from < .01f) continue;
                     best = score;
                     length = tip - from;
