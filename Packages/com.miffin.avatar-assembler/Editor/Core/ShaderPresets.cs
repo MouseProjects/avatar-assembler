@@ -60,10 +60,10 @@ namespace Miffin.AvatarAssembler
             @"Outline(Color|LitColor|LitApplyTex|LitScale|LitOffset|LitShadowReceive|Width|FixWidth|EnableLighting|TexHSVG))$");
 
         // Parts of the Poiyomi presets left out. They are made for one material at a time; on a whole avatar the test
-        // builds showed dark cast shadows on skin, white bands on clothes and pale specks. Screen space AO needs a depth
+        // builds showed dark patches on skin and under hair and sleeves, white bands on clothes and pale specks. Screen space AO needs a depth
         // texture that most worlds don't have.
         private static readonly Regex PoiyomiSkipped = new Regex(
-            @"^_(SSAO.*|EnableRim2Lighting|ClearCoatBRDF|StylizedSpecular|Shadow(2nd|3rd)?Receive|LightingCastedShadows)$");
+            @"^_(SSAO.*|BackFace.*|EnableRim2Lighting|ClearCoatBRDF|StylizedSpecular|Shadow(2nd|3rd)?Receive|LightingCastedShadows)$");
 
         private static readonly Regex KeywordAttribute = new Regex(@"^(?<type>ThryToggle|Toggle|KeywordEnum)\s*\((?<args>.*)\)$");
 
@@ -119,7 +119,7 @@ namespace Miffin.AvatarAssembler
                     if (part == Part.Detail) { details++; continue; }
 
                     var copy = new Material(source) { name = source.name };
-                    if (poi != null) ApplyPoiyomi(copy, poi);
+                    if (poi != null) ApplyPoiyomi(copy, poi, key);
                     else if (part == Part.Mixed) ApplyLilToonMixed(copy, lil);
                     else ApplyLilToon(copy, lil[part]);
                     map[source] = Save(copy, source, folder);
@@ -275,7 +275,7 @@ namespace Miffin.AvatarAssembler
         /// A Poiyomi preset is a material that tags each property it sets with "&lt;name&gt;_isPreset". Empty texture slots
         /// are not copied, so masks stay.
         /// </summary>
-        private static void ApplyPoiyomi(Material m, Material preset)
+        private static void ApplyPoiyomi(Material m, Material preset, string key)
         {
             // Presets are saved on the Standard shader; a copy on this shader makes their values readable.
             var values = new Material(preset) { shader = m.shader };
@@ -303,6 +303,8 @@ namespace Miffin.AvatarAssembler
                         break;
                 }
             }
+            // QuickToon's full strength shadows look like soot on pale hair and skin.
+            if (key == "poi-toon" && m.HasProperty("_ShadowStrength")) m.SetFloat("_ShadowStrength", 0.6f);
             UnityEngine.Object.DestroyImmediate(values);
         }
 
