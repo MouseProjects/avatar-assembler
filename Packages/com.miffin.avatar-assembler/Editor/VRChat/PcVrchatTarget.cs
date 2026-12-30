@@ -66,9 +66,9 @@ namespace Miffin.AvatarAssembler.VRChat
             var skinned = renderers.OfType<SkinnedMeshRenderer>().ToArray();
             long triangles = 0;
             foreach (var smr in skinned)
-                if (smr.sharedMesh != null) triangles += CountTriangles(smr.sharedMesh);
+                if (smr.sharedMesh != null && !PropRules.IsEditorOnly(smr.transform)) triangles += CountTriangles(smr.sharedMesh);
             foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
-                if (mf.sharedMesh != null) triangles += CountTriangles(mf.sharedMesh);
+                if (mf.sharedMesh != null && !PropRules.IsEditorOnly(mf.transform)) triangles += CountTriangles(mf.sharedMesh);
             var materialSlots = renderers.Sum(r => r.sharedMaterials.Length);
 
             // Booth packages ship materials for lilToon or Poiyomi but not the shader itself. Without it

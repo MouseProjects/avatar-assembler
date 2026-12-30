@@ -12,11 +12,15 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   holes, vanished pieces and shifted trims against the original. Spots that go wrong are kept as they were. If the limit
   can't be reached without a hole, the scene stays over it and the report says so.
   Props are still cut first, and the imported avatar is still never changed.
+- Skin and clothes that lie under another mesh, such as a foot in a shoe, are kept just under it, so they don't poke through.
+- The points that open the mouth and close the eyes furthest stay exactly where they were, at every rank.
 - A Blender on the PC is used when it is 5.2 or newer. Without one, the build downloads Blender once from blender.org
   (about 400 MB, kept in `%LOCALAPPDATA%\Mouseembler`). If Blender can't be used, Meshia reduces the scene as before.
 - **Settings > Blender**: turn it off, or pick a blender.exe.
 
 ### Fixed
+- Plain-coloured clothes (black stockings, for example) in ranked scenes no longer turn see-through from a distance:
+  tiny textures get a proper place in the texture atlas, with a border around every texture.
 - Props left out of a ranked scene no longer count towards its triangles, so the avatar isn't reduced more than needed.
 
 ## [1.6.1] - 2026-12-16

@@ -3,6 +3,7 @@
 `python tests/blender/test_optimize_avatar.py` (with `pip install bpy numpy`), or with an installed Blender:
 `blender --background --factory-startup --python-exit-code 1 --python tests/blender/test_optimize_avatar.py`.
 It reduces a made-up avatar to three sizes and checks for holes, a lined-up neck, textures, weights and blend shapes.
+Add `-- face layers` (or `untouched`, `fussy`, `70000`, `32000`, `14000`) to run only those.
 
 # Testing milestone 1 in Unity
 
