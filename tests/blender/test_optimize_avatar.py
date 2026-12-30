@@ -421,6 +421,31 @@ def test_ribbing():
     assert result["meshes"][0]["worstGap"] < 0.005
 
 
+def test_streak():
+    """One large triangle in place of an arched strand of hair: fine when lit like the strand, not when its corners all
+    face sideways, although the surface is in the same place."""
+    def strand(u, v):
+        t = (u - 0.5) * 2.4
+        return np.c_[0.05 * np.sin(t) / np.sin(1.2), -0.002 * np.cos(t) - 0.1, 1.5 - 0.3 * v]
+    pos, _, uv, tris = grid(strand, 24, 60, False)
+    out = -np.sign(np.cross(pos[tris[0, 1]] - pos[tris[0, 0]], pos[tris[0, 2]] - pos[tris[0, 0]])[1])
+    t = (uv[:, 0] - 0.5) * 2.4
+    s = surface([(pos, np.c_[np.sin(t), -out * np.cos(t), 0 * t].astype("f4"), uv, tris)], two_bones(1, 2, 1.0))
+    w = oa.prepare({"uvChannels": [{"size": 2}], "shapes": [], "name": "Hair"}, s)
+    corners = np.array([[-0.045, -0.101, 1.49], [0.045, -0.101, 1.49], [0.0, -0.102, 1.21]])
+    if np.cross(corners[1] - corners[0], corners[2] - corners[0])[1] * -out < 0:
+        corners = corners[::-1]
+    for name, light, wanted in (("lit like the strand", corners[:, 0] / 0.05 * 1.2, False), ("facing sideways", np.full(3, 1.1), True)):
+        me = oa.bpy.data.meshes.new("one")
+        me.from_pydata(corners.tolist(), [], [(0, 1, 2)])
+        me.attributes.new("chart", "INT", "FACE").data.foreach_set("value", [0])
+        me.attributes.new("facing", "FLOAT_COLOR", "CORNER").data.foreach_set(
+            "color", np.c_[np.sin(light), -out * np.cos(light), 0 * light, 1 + 0 * light].astype("f4").ravel())
+        bad, _, why = oa.check(w, oa.bpy.data.objects.new("one", me), 1.6, 2.5)
+        print(f"\nstreak, {name}: {why or 'fine'}, {int(bad.sum())} points marked")
+        assert ("the light changed" in str(why)) == wanted
+
+
 def test_layers(share):
     """A foot in a stocking in a shoe with a lining, under 1 mm apart. The reduced shoe is dented by 2 mm on one side, as
     real ones are: the inner ones show then, and may not once the step that keeps them under it has run."""
@@ -516,7 +541,7 @@ def test_mixed(share):
 
 TESTS = {
     "untouched": test_untouched, "70000": lambda: test(70000), "32000": lambda: test(32000), "14000": lambda: test(14000),
-    "face": lambda: (test_face(0.35), test_face(0.16)), "ribbing": test_ribbing, "blink": lambda: (test_blink(0.12), test_blink(0.03)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
+    "face": lambda: (test_face(0.35), test_face(0.16)), "streak": test_streak, "ribbing": test_ribbing, "blink": lambda: (test_blink(0.12), test_blink(0.03)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
     "layers": lambda: (test_layers(0.2), test_layers(0.06)),
     "mixed": lambda: test_mixed(0.07),
     "fussy": lambda: (test_fussy(0.4), test_fussy(0.18)),

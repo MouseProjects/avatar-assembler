@@ -45,6 +45,8 @@ MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
 # Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
 WORST_GAP = 0.008         # how far any bit of the original may end up from the new surface
 WORST_SLIDE = 0.002       # how far a texture's edge (stripes, eyes, trims) may move over the surface
+SHADE_AREA = 0.0003       # of the height squared (9 cm2 at 1.73 m): from this size on, a triangle must be lit like the original
+SHADE_TURN = 30           # degrees its light may be off
 SPECK = 0.0015            # loose pieces smaller than this may go
 REPAIRS = 7               # tries per mesh, each keeping the spots that went wrong in the last one
 MOST_KEPT = 0.1           # of a mesh's points: with more trouble spots than this, the mesh needs a bigger share
@@ -832,6 +834,41 @@ def check_mouth(w, ob, tri, island, unit, slack, bad):
     return wrong
 
 
+def check_shading(w, ob, pos, tri, island, unit, bad):
+    """A flat strand can become one large triangle whose corners all face sideways: the surface hardly moves, but it turns
+    into a dark streak. Small triangles are left alone; nobody sees which way they face."""
+    me = ob.data
+    if w.source.normal is None or "facing" not in me.attributes:
+        return False
+    a, b, c = (pos[tri[:, k]] for k in range(3))
+    big = np.flatnonzero(np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2 * unit * unit > SHADE_AREA)
+    if len(big) == 0:
+        return False
+    loops = get(me.loop_triangles, "loops", len(tri), 3, "i4")
+    facing = get(me.attributes["facing"].data, "color", len(me.loops), 4)[:, :3]
+    spots = np.array([[4, 1, 1], [1, 4, 1], [1, 1, 4], [2, 2, 2], [3, 3, 0.5], [0.5, 3, 3], [3, 0.5, 3]])
+    spots /= spots.sum(axis=1, keepdims=True)
+    limit, wrong = np.cos(np.radians(SHADE_TURN)), False
+    for t in big.tolist():
+        old_faces, old_tree = island_tree(w, int(island[t]))
+        now = spots @ facing[loops[t]]
+        flat = np.cross(b[t] - a[t], c[t] - a[t])
+        faces, same = [], []
+        for p, n in zip((spots @ pos[tri[t]]).tolist(), now):
+            # A strand has a back too, a few millimetres away: the side that looks the same way is the one to compare with.
+            near = [hit[2] for hit in old_tree.find_nearest_range(Vector(p), 2 * WORST_GAP / unit)] or [old_tree.find_nearest(Vector(p))[2]]
+            corners = w.tri[old_faces[near]]
+            sides = np.cross(w.pos[corners[:, 1]] - w.pos[corners[:, 0]], w.pos[corners[:, 2]] - w.pos[corners[:, 0]]) @ flat > 0
+            far = np.linalg.norm(w.pos[corners].mean(axis=1) - p, axis=1) + np.where(sides, 0, 1e6)
+            faces.append(old_faces[near[int(far.argmin())]])
+            was = w.source.normal[w.corner[faces[-1]]].mean(axis=0)
+            same.append(n @ was / max(np.linalg.norm(n) * np.linalg.norm(was), 1e-12))
+        off = np.array(same) < limit
+        if off.mean() > 0.4:
+            bad[w.tri[np.array(faces)[off]].ravel()] = wrong = True
+    return wrong
+
+
 def check(w, ob, height, slack):
     """Compares a reduced mesh with its original. Returns the original points where it went wrong, the largest gap
     (a share of the avatar's height) and what the trouble was."""
@@ -886,6 +923,8 @@ def check(w, ob, height, slack):
                 bad[w.tri[old_faces[old_tree.find_nearest(Vector(p))[2]]]] = True
             why["a texture edge slid"] = why.get("a texture edge slid", 0) + 1
 
+    if check_shading(w, ob, pos, tri, island, unit, bad):
+        why["the light changed"] = 1
     if me.shape_keys and talking(w) and check_mouth(w, ob, tri, island, unit, slack, bad):
         why["the open mouth changed"] = 1
 
