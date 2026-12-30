@@ -28,9 +28,18 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - **Poiyomi Pro** has its own entry in the Shader list. It is a paid shader and is not included: picking it asks for the
   folder with your own copy, and the newest Poiyomi Pro .unitypackage in that folder is used. A Pro package that was
   already in Settings is moved over by itself.
+- **Blender reduces the ranked scenes.** Build avatar now runs Blender by itself, in the background, to bring the avatar
+  down to each rank's triangle limit. There is nothing to do in Blender. Seams are welded before reducing, faces and
+  hands keep more detail, the neck and other places where two meshes meet stay lined up, and every mesh is checked for
+  holes against the original. A mesh that would get a hole keeps more triangles and the others make up for it.
+  Props are still cut first, and the imported avatar is still never changed.
+- A Blender on the PC is used when it is 5.2 or newer. Without one, the build downloads Blender once from blender.org
+  (about 400 MB, kept in `%LOCALAPPDATA%\Mouseembler`). If Blender can't be used, Meshia reduces the scene as before.
+- **Settings > Blender**: turn it off, or pick a blender.exe.
 
 ### Fixed
 - Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
+- Props left out of a ranked scene no longer count towards its triangles, so the avatar isn't reduced more than needed.
 
 ## [1.6.1] - 2026-12-16
 

@@ -53,6 +53,8 @@ namespace Miffin.AvatarAssembler
             public string vrmCompanionVersion = "1.0";
             /// <summary>Author name written into the VRM files.</summary>
             public string vrmAuthor = "";
+            /// <summary>blender.exe that reduces the ranked scenes' triangles. Empty = Meshia does it in Unity.</summary>
+            public string blenderPath = "";
             /// <summary>Ears, tails and other add-ons picked in Mouseembler, from the avatar folder or any other folder.</summary>
             public List<ExtraPart> extraParts = new List<ExtraPart>();
         }
@@ -354,6 +356,7 @@ namespace Miffin.AvatarAssembler
                 AssemblerSettings.instance.faceTracking = config.faceTracking;
                 AssemblerSettings.instance.projectShader = config.shaderFamily ?? "";
                 AssemblerSettings.instance.shaderPreset = config.shaderPreset ?? "";
+                BlenderOptimizer.BlenderPath = config.blenderPath ?? "";
                 SetupVrchatLayers();
                 if (!string.IsNullOrEmpty(config.shaderFamily))
                 {
@@ -475,7 +478,8 @@ namespace Miffin.AvatarAssembler
                             Log("RESULT " + line);
                             if (measured != null)
                                 foreach (var l in measured.lines) report.AppendLine("             " + l);
-                            foreach (var c in result.checks.Where(c => c.message.StartsWith("Replaced the avatar's own", StringComparison.Ordinal) ||
+                            foreach (var c in result.checks.Where(c => c.message.StartsWith("Blender", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("Replaced the avatar's own", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("Could not take off", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("The avatar has no", StringComparison.Ordinal) ||
                                                                        c.message.Contains("not made for this avatar's size") ||

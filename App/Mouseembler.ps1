@@ -648,6 +648,19 @@ function Show-Settings {
     $vv.Add_SelectedIndexChanged({ $settings.vrmCompanionVersion = if ($vv.SelectedIndex -eq 1) { '0.x' } else { '1.0' }; Save-Settings })
     $c.Controls.Add($vv)
 
+    # Blender: reduces the triangles of ranked scenes, without a window.
+    $c = New-Card $f 'Blender' 20 1160 680 148
+    $bUse = New-Object System.Windows.Forms.CheckBox; $bUse.AutoSize = $true; $bUse.Location = New-Object System.Drawing.Point(16, 44)
+    $bUse.Text = 'Optimise ranked scenes with Blender (runs by itself, in the background)'
+    $bUse.Checked = [bool]$settings.useBlender
+    $bUse.Add_CheckedChanged({ $settings.useBlender = $bUse.Checked; Save-Settings })
+    $c.Controls.Add($bUse)
+    $bBox = New-Box $c ([string]$settings.blenderPath) 16 76 540
+    $bBrowse = New-Btn $c 'Browse…' 564 74 100
+    $bBox.Add_TextChanged({ if (-not $bBox.Text -or (Test-Path $bBox.Text)) { $settings.blenderPath = $bBox.Text; Save-Settings } })
+    $bBrowse.Add_Click({ $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'blender.exe|blender.exe'; if ($d.ShowDialog() -eq 'OK') { $bBox.Text = $d.FileName } })
+    New-Text $c "Leave empty to use the Blender on this PC (5.2 or newer). Without one, a build downloads it once from blender.org." 16 114 'muted' 648 | Out-Null
+
     $f.Add_FormClosed({ Update-MainInfo })
     [void]$f.ShowDialog()
 }

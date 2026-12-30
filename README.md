@@ -22,7 +22,7 @@ AAO Avatar Optimizer and Meshia from their own package repositories, and can ins
 1. Makes a new Unity project in your projects folder.
 2. Adds the VRChat Avatars SDK, Modular Avatar, NDMF, AAO Avatar Optimizer and Meshia.
 3. Imports your shaders (for example Poiyomi), the newest version of the base, and every outfit and accessory for it.
-4. Builds one scene per performance rank, plus optional extras:
+4. Builds one scene per performance rank, reduced to the rank's triangle limit by Blender (it runs by itself, without a window), plus optional extras:
    - a chosen outfit worn in the Excellent and Good scenes,
    - **All outfits**: a folder per outfit with a scene for every rank,
    - **Combined outfits**: 2 or 3 outfits on one avatar, switched in the menu,
@@ -38,6 +38,8 @@ AAO Avatar Optimizer and Meshia from their own package repositories, and can ins
 | --- | --- |
 | `App/` | The Mouseembler window (`Mouseembler.ps1`), build logic (`Core.ps1`) and icon |
 | `Packages/com.miffin.avatar-assembler/` | The Unity editor package that does the assembling inside Unity |
+| `Packages/com.miffin.avatar-assembler/Blender~/` | The script Blender runs to reduce ranked scenes |
+| `tests/blender/` | Tests for that script, on a made-up avatar |
 | `Installer/` | Inno Setup script, launcher exe source and the release workflow |
 | `docs/` | Install guide, releasing and testing notes |
 | `tests/` | Checks that run without Unity |

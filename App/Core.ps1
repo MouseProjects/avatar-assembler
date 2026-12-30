@@ -37,6 +37,11 @@ $VpmRepos = [ordered]@{
 $UniVrmRepo = 'vrm-c/UniVRM'
 $UniVrmFallback = '0.131.5'
 $UniVrmPackages = [ordered]@{ 'UniGLTF' = 'com.vrmc.gltf'; 'VRM' = 'com.vrmc.univrm'; 'VRM10' = 'com.vrmc.vrm' }
+# Blender does the triangle reduction (Packages\com.miffin.avatar-assembler\Blender~\optimize_avatar.py), without
+# a window. An installed Blender 5.2 or newer is used; otherwise this portable copy is downloaded once, from blender.org.
+$BlenderVersion = '5.2.6'
+$BlenderMinimum = '5.2.0'
+$BlenderSite = 'https://download.blender.org/release'
 # The apps a VRM can be made for (Mouseembler's tick boxes), and the VRM version each one reads.
 $VrmAppInfo = [ordered]@{
     'vseeface'  = @{ Label = 'VSeeFace'; Detail = 'VRM 0.x, with perfect sync when the face has ARKit shapes' }
@@ -183,6 +188,7 @@ function Get-AppSettings {
         ranks = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
         extraPartPaths = @()
         vrmApps = @(); vrmCompanionVersion = '1.0'; vrmAuthor = ''
+        useBlender = $true; blenderPath = ''
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -303,6 +309,95 @@ function Install-UnityEditor([string[]]$platforms) {
     if (-not $exe) { throw "Unity Hub finished (code $($p.ExitCode)) but Unity $UnityVersion is not there. See $log" }
     Write-Step "Unity $UnityVersion installed: $exe"
     Write-Line "@@UNITY $exe"
+}
+
+# ---------------------------------------------------------------- Blender
+
+# "5.2.3" from "Blender 5.2.3 LTS", or '' when the file is not a Blender that runs.
+function Get-BlenderExeVersion([string]$exe) {
+    $ErrorActionPreference = 'Continue'   # Windows PowerShell turns a program's warnings into errors otherwise
+    try {
+        foreach ($line in @(& $exe --background --version 2>$null)) { if ("$line" -match '^Blender (\d+\.\d+(\.\d+)?)') { return $Matches[1] } }
+    } catch { }
+    return ''
+}
+
+function Test-BlenderVersion([string]$version) {
+    if (-not $version) { return $false }
+    $v = ConvertTo-SemVer $version
+    return ((Compare-SemVer $v (ConvertTo-SemVer $BlenderMinimum)) -ge 0) -and $v.Major -eq (ConvertTo-SemVer $BlenderMinimum).Major
+}
+
+function Get-BlenderCandidates {
+    $c = New-Object System.Collections.Generic.List[string]
+    $c.Add((Join-Path $DataDir "blender\blender-$BlenderVersion-windows-x64\blender.exe"))
+    # The version Mouseembler is tested with first, then the newest.
+    $found = Get-ChildItem (Join-Path $env:ProgramFiles 'Blender Foundation') -Directory -ErrorAction SilentlyContinue |
+        Sort-Object @{ Expression = { $_.Name -like '*5.2*' }; Descending = $true }, @{ Expression = 'Name'; Descending = $true }
+    foreach ($d in $found) { $c.Add((Join-Path $d.FullName 'blender.exe')) }
+    foreach ($key in 'HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam') {
+        $p = Get-ItemProperty $key -ErrorAction SilentlyContinue
+        foreach ($dir in $p.SteamPath, $p.InstallPath) { if ($dir) { $c.Add((Join-Path $dir 'steamapps\common\Blender\blender.exe')) } }
+    }
+    $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+}
+
+# A Blender that can do the reduction, or $null.
+function Find-Blender([string]$preferred) {
+    foreach ($exe in @($preferred) + @(Get-BlenderCandidates)) {
+        if ($exe -and (Test-Path $exe) -and (Test-BlenderVersion (Get-BlenderExeVersion $exe))) { return $exe }
+    }
+    return $null
+}
+
+# Blender's own portable zip, checked against blender.org's checksum and unpacked next to Mouseembler's other
+# downloads. Nothing is installed in Windows, and a Blender the person has is not touched.
+function Install-Blender {
+    $dir = Join-Path $DataDir 'blender'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $name = "blender-$BlenderVersion-windows-x64"
+    $folder = "$BlenderSite/Blender$(($BlenderVersion -split '\.')[0..1] -join '.')"
+    $zip = Join-Path $dir "$name.zip"
+    Write-Step "  downloading Blender $BlenderVersion from blender.org (one time, about 400 MB)"
+    $sums = (Invoke-WebRequest "$folder/blender-$BlenderVersion.sha256" -UseBasicParsing -UserAgent "Mouseembler/$AppVersion" -TimeoutSec 60).Content
+    if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
+    $line = @($sums -split "`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($name))\.zip\s*$" })[0]
+    if (-not $line) { throw "blender.org lists no checksum for $name.zip" }
+    $want = ($line.Trim() -split '\s+')[0]
+    # Windows PowerShell's progress bar makes a big download many times slower.
+    $ProgressPreference = 'SilentlyContinue'
+    Invoke-WebRequest "$folder/$name.zip" -OutFile $zip -UseBasicParsing -UserAgent "Mouseembler/$AppVersion"
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { Remove-Item $zip -Force; throw 'The Blender download is damaged (checksum mismatch).' }
+    # Unpacked under a temporary name first, so a build that is stopped halfway never leaves half a Blender.
+    $part = Join-Path $dir "$name.part"
+    if (Test-Path $part) { Remove-Item $part -Recurse -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $part)
+    $dest = Join-Path $dir $name
+    if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+    Move-Item (Join-Path $part $name) $dest
+    Remove-Item $part -Recurse -Force
+    Remove-Item $zip -Force
+    return (Join-Path $dest 'blender.exe')
+}
+
+# The Blender this build uses, or '' (then Meshia reduces the triangles inside Unity, as before 1.7).
+function Get-BuildBlender($s, [string[]]$ranks) {
+    if (-not $s.useBlender) { Write-Step 'Blender optimisation: off (Settings > Blender)'; return '' }
+    if (@($ranks).Count -and -not @($ranks | Where-Object { $_ -ne 'Full' }).Count) { return '' }   # the Full scene is not reduced
+    try {
+        $exe = Find-Blender ([string]$s.blenderPath)
+        if (-not $exe) {
+            Write-Step "No Blender $(($BlenderMinimum -split '\.')[0..1] -join '.') or newer on this PC; getting one for the triangle reduction"
+            $exe = Install-Blender
+            if (-not (Test-BlenderVersion (Get-BlenderExeVersion $exe))) { throw 'The downloaded Blender does not start on this PC.' }
+        }
+        Write-Step "Blender $(Get-BlenderExeVersion $exe) at $exe"
+        return $exe
+    } catch {
+        Write-Step "  Blender is not available ($($_.Exception.Message)). Unity (Meshia) reduces the triangles instead."
+        return ''
+    }
 }
 
 # ---------------------------------------------------------------- VPM packages (what ALCOM does)
@@ -715,6 +810,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
             if ($p.mode -ne 'skip') { Write-Step "Extra part: $([IO.Path]::GetFileName($p.path)) ($((Get-SlotLabel $p.slots).ToLowerInvariant()), $($PartModes[[string]$p.mode].ToLowerInvariant()))" }
         }
     }
+    $blender = Get-BuildBlender $appSettings $ranks
 
     $aaDir = Join-Path $projectDir 'AvatarAssembler'
     New-Item -ItemType Directory -Force $aaDir | Out-Null
@@ -733,6 +829,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         shaderPreset = $shaderPreset
         removeShaderFamily = $removeFamily
         textureLimits = $textureLimits
+        blenderPath  = [string]$blender
         vrmApps      = $vrmApps
         extraParts   = @($extraParts | ForEach-Object { [ordered]@{ path = [string]$_.path; slots = [string]$_.slots; mode = [string]$_.mode } })
         vrmCompanionVersion = $(if ($appSettings.vrmCompanionVersion) { [string]$appSettings.vrmCompanionVersion } else { '1.0' })

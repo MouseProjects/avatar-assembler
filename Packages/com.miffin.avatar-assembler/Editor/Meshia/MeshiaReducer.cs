@@ -23,7 +23,8 @@ namespace Miffin.AvatarAssembler.Meshia
             var target = rank != null ? rank.triangles : AssemblerSettings.instance.pcTriangleTarget;
             if (target <= 0) return;
 
-            var total = ctx.root.GetComponentsInChildren<Renderer>(true).Sum(r => (long)Triangles(r));
+            var total = ctx.root.GetComponentsInChildren<Renderer>(true)
+                .Where(r => !IsEditorOnly(r.transform)).Sum(r => (long)Triangles(r));
             if (total <= target)
             {
                 ctx.result.Add(CheckSeverity.Ok, $"{total:N0} triangles is within the PC target of {target:N0}; no polygon reduction needed.");
