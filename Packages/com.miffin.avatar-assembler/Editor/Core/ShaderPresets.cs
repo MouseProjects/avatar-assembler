@@ -198,12 +198,15 @@ namespace Miffin.AvatarAssembler
                     var queue = m.renderQueue;
                     m.shader = outlined;
                     m.renderQueue = queue;
-                    if (preset.FindProperty("outlineMainTex")?.boolValue == true && m.HasProperty("_OutlineTex") && m.HasProperty("_MainTex"))
-                    {
-                        m.SetTexture("_OutlineTex", m.GetTexture("_MainTex"));
-                        m.SetTextureScale("_OutlineTex", m.GetTextureScale("_MainTex"));
-                        m.SetTextureOffset("_OutlineTex", m.GetTextureOffset("_MainTex"));
-                    }
+                }
+                // Also for materials that had an outline already: without a texture their line is one flat colour, which
+                // glows on dark parts. An outline texture the creator picked stays.
+                if (preset.FindProperty("outlineMainTex")?.boolValue == true && m.HasProperty("_OutlineTex") && m.HasProperty("_MainTex") &&
+                    m.GetTexture("_OutlineTex") == null)
+                {
+                    m.SetTexture("_OutlineTex", m.GetTexture("_MainTex"));
+                    m.SetTextureScale("_OutlineTex", m.GetTextureScale("_MainTex"));
+                    m.SetTextureOffset("_OutlineTex", m.GetTextureOffset("_MainTex"));
                 }
             }
             foreach (var (name, value) in Entries(preset, "floats")) m.SetFloat(name, value.floatValue);
