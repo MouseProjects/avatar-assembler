@@ -164,7 +164,7 @@ namespace Miffin.AvatarAssembler
             r.sharedMaterials.All(m => m != null && m.renderQueue < 2450 && !(m.HasProperty("_Mode") && m.GetFloat("_Mode") > 0.5f));
 
         /// <summary>Names of objects whose on/off state an animation changes (menu toggles).</summary>
-        private static HashSet<string> ToggledNames(GameObject root)
+        public static HashSet<string> ToggledNames(GameObject root)
         {
             var names = new HashSet<string>();
             var controllers = new HashSet<RuntimeAnimatorController>();
@@ -195,7 +195,7 @@ namespace Miffin.AvatarAssembler
             return names;
         }
 
-        private static bool IsToggled(Transform t, Transform root, HashSet<string> toggled)
+        public static bool IsToggled(Transform t, Transform root, HashSet<string> toggled)
         {
             for (; t != null && t != root; t = t.parent)
                 if (toggled.Contains(t.name)) return true;
