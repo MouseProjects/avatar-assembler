@@ -40,7 +40,9 @@ WORST_SLIDE = 0.002       # how far a texture's edge (stripes, eyes, trims) may 
 SPECK = 0.0015            # loose pieces smaller than this may go
 REPAIRS = 7               # tries per mesh, each keeping the spots that went wrong in the last one
 MOST_KEPT = 0.1           # of a mesh's points: with more trouble spots than this, the mesh needs a bigger share
-SLACK = (1.0, 1.6, 2.5)   # when the limit can't be reached, shape may drift this much more; holes stay forbidden
+# When the limit can't be reached, in this order: drift allowed (times the normal), for every mesh or only the ones that
+# kept too much, and the part of its fair share no mesh is cut below. Holes stay forbidden throughout.
+ROUNDS = ((1.0, True, FAIR), (1.6, False, FAIR), (1.6, True, FAIR), (1.6, True, FAIR / 2), (2.5, False, FAIR / 2), (2.5, True, 0.0))
 
 
 def log(text):
@@ -782,24 +784,19 @@ def main(job_path):
             build(w, importance_of(w, w.info["detailBones"]))
 
     results = {}
-    fair = {id(w): 0.0 if w.info["prop"] else FAIR * fair_share(w, works, target) for w in works}
-    for slack in SLACK + (None,):
-        if slack is None:
-            log(f"{total:,} triangles is over the limit; cutting the other meshes below their fair share")
-            fair = {k: 0.0 for k in fair}
-        elif slack > 1:
-            log(f"{total:,} triangles is over the limit; allowing {slack:g}x the drift where a mesh kept too much")
-        if slack != 1:
-            for w in works:
-                kept = results[id(w)]
-                if slack and not w.info["prop"] and kept["ratio"] <= fair_share(w, works, target) * 1.05:
-                    continue                         # not the one that is in the way: it keeps the strict checks
-                if slack:
-                    w.slack = slack
-                    lowest[id(w)] = 1.0 if len(w.tri) <= MIN_TRIANGLES else 0.0
-                    if kept["object"] is not None:
-                        discard(kept["object"])
-                    del results[id(w)]
+    for number, (slack, everyone, floor) in enumerate(ROUNDS):
+        if number:
+            log(f"{total:,} triangles is over the limit; allowing {slack:g}x the drift for {'every mesh' if everyone else 'meshes that kept too much'}"
+                f", and no less than {floor:.0%} of a mesh's fair share")
+        for w in works:
+            level = PROP_FLOOR if w.info["prop"] else fair_share(w, works, target)
+            if w.slack >= slack or not (everyone or results[id(w)]["ratio"] > level * 1.05):
+                continue                             # not the one that is in the way: it keeps the stricter checks
+            w.slack = slack
+            lowest[id(w)] = 1.0 if len(w.tri) <= MIN_TRIANGLES else 0.0
+            old = results[id(w)]
+            old["retry"] = old["ratio"] > old["asked"] * 1.05 + 0.002      # it had to keep more than its share
+        fair = {id(w): 0.0 if w.info["prop"] else floor * fair_share(w, works, target) for w in works}
         total = share_out(works, target, lowest, fair, results, height)
         if total <= target:
             break
@@ -907,13 +904,17 @@ def share_out(works, target, lowest, fair, results, height):
         for w in works:
             ratio = share[id(w)]
             old = results.get(id(w))
-            if old and min(abs(old["ratio"] - ratio), abs(old["asked"] - ratio)) < 0.001:
+            if old and not old["retry"] and min(abs(old["ratio"] - ratio), abs(old["asked"] - ratio)) < 0.001:
                 continue
-            changed = True
+            new = settle(w, ratio, height, w.slack)
+            if old and ratio <= old["ratio"] <= new["ratio"]:
+                old, new = new, old                  # trying again only made it bigger
+            else:
+                changed = True
             if old and old["object"] is not None:
                 discard(old["object"])
-            results[id(w)] = settle(w, ratio, height, w.slack)
-            results[id(w)]["asked"] = ratio
+            results[id(w)] = new
+            new["asked"], new["retry"] = ratio, False
             if results[id(w)]["ratio"] > ratio * 1.05 + 0.002:
                 lowest[id(w)] = results[id(w)]["ratio"]      # its checks don't allow less
                 limited = True
