@@ -328,9 +328,19 @@ def test_fussy(share):
     assert abs(trims(o) / trims(s) - 1) < 0.08, "the trims changed width"
 
 
+def test_mixed(share):
+    """Meshes that can't go far beside ones that can: the limit is still met."""
+    meshes = avatar() + fussy_clothes()
+    limit = int(sum(len(s.tris) for _, s, _ in meshes) * share)
+    after = sum(len(o.tris) for o in run(meshes, limit)[1])
+    print(f"\nmixed at {share:.0%}: {after:,} (limit {limit:,})")
+    assert after <= limit, after
+
+
 TESTS = {
     "untouched": test_untouched, "70000": lambda: test(70000), "32000": lambda: test(32000), "14000": lambda: test(14000),
     "face": lambda: (test_face(0.35), test_face(0.16)), "layers": lambda: (test_layers(0.2), test_layers(0.06)),
+    "mixed": lambda: test_mixed(0.07),
     "fussy": lambda: (test_fussy(0.4), test_fussy(0.18)),
 }
 
