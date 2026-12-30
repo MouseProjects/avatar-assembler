@@ -14,5 +14,6 @@
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/MaterialLinks.cs" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/LibraryItem.cs" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/AssetKind.cs" />
+    <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/UnderwearNames.cs" />
   </ItemGroup>
 </Project>

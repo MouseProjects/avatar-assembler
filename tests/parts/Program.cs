@@ -143,5 +143,17 @@ Check("the part itself", May(aurora), false);
 Check("texture package elsewhere", May(Item("Textures/t.unitypackage", AssetKind.Texture)), true);
 Check("same folder is nearer", MaterialLinks.SharedFolders("Kaguya/Outfits/A/a.zip", "kaguya/Outfits/A/m.zip") > MaterialLinks.SharedFolders("Kaguya/Outfits/A/a.zip", "Kaguya/Outfits/B/m.zip"), true);
 
+// Underwear: part of the body, unless the outfit brings its own.
+Check("bra", UnderwearNames.Match("Bra", false), Underwear.Top);
+Check("pants beside a bra", UnderwearNames.Match("Pants", true), Underwear.Bottom);
+Check("pants alone are trousers", UnderwearNames.Match("Pants", false), Underwear.None);
+Check("not a bra", UnderwearNames.Match("Bracelet", false), Underwear.None);
+Check("blouse is not a bra", UnderwearNames.Match("ブラウス", false), Underwear.None);
+Check("beigeleopard", UnderwearNames.BroughtBy(new[] { "armcover", "bear", "boots", "bra", "cape", "garter ring", "panty", "pasties", "ribbons" }), Underwear.Both);
+Check("shirt and trousers", UnderwearNames.BroughtBy(new[] { "Shirt", "Pants" }), Underwear.None);
+Check("bra top and skirt", UnderwearNames.BroughtBy(new[] { "NeolBra", "Skirt" }), Underwear.Top);
+Check("bikini", UnderwearNames.BroughtBy(new[] { "Bikini" }), Underwear.Both);
+Check("bikini bottom", UnderwearNames.BroughtBy(new[] { "bikini_bottom" }), Underwear.Bottom);
+
 Console.WriteLine(failed == 0 ? "All part checks passed." : $"{failed} check(s) failed.");
 return failed == 0 ? 0 : 1;
