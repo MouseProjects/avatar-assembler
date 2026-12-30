@@ -236,7 +236,33 @@ namespace Miffin.AvatarAssembler
                 Log($"Extra part: {item.fileName} ({PartSlots.Label(item.partSlots)}, " +
                     (item.partMode == PartMode.Replace ? "replaces the avatar's own)" : item.partMode == PartMode.FullOnly ? "Full scene only)" : "side by side)"));
             }
+            RegisterMaterialNeighbours(index);
             LibraryIndex.Replace(index);
+        }
+
+        /// <summary>
+        /// The other packages in the folder of a part picked from outside the avatar folder may hold its materials. They
+        /// are listed as textures, so they are never worn and are imported only when the part points to something in them.
+        /// </summary>
+        private static void RegisterMaterialNeighbours(LibraryIndex index)
+        {
+            var picked = index.items.Where(i => !string.IsNullOrEmpty(i.absolutePath) && i.partMode != PartMode.Skip).ToList();
+            var folders = picked.Select(i => Path.GetDirectoryName(i.absolutePath)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var folder in folders)
+            {
+                string[] files;
+                try { files = Directory.GetFiles(folder); }
+                catch (Exception e) { Log($"Could not look for materials in {folder}: {e.Message}"); continue; }
+                foreach (var file in files)
+                {
+                    var ext = Path.GetExtension(file).ToLowerInvariant();
+                    if (ext != ".unitypackage" && ext != ".zip") continue;
+                    var item = LibraryScanner.AddExternal(index, file);
+                    if (item == null || string.IsNullOrEmpty(item.absolutePath) || picked.Contains(item)) continue;
+                    item.kind = AssetKind.Texture;
+                    item.partMode = PartMode.FullOnly;
+                }
+            }
         }
 
         /// <summary>
