@@ -19,8 +19,8 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
         // Objects of a base that are part of the body, not clothes the outfit menu should hide.
         private static readonly Regex BodyPart = new Regex(
-            @"(?<![a-z])(body|face|head|hair|ears?|tails?|eyes?|teeth|tooth|tongue|lash(es)?|brows?|nails?|horns?|wings?|halo|tattoos?)(?![a-z])" +
-            @"|mimi|kemo|shippo|underwear|inner|armature|anchor|素体|体|髪|顔|耳|尻尾|しっぽ",
+            @"(?<![a-z])(body|face|head|hair|ears?|tails?|eyes?|teeth|tooth|tongue|lash(es)?|brows?|nails?|bras?|pant(y|ies)|horns?|wings?|halo|tattoos?)(?![a-z])" +
+            @"|mimi|kemo|shippo|underwear|下着|ブラ(?!ウス|ック|ウン)|パンティ|inner|armature|anchor|素体|体|髪|顔|耳|尻尾|しっぽ",
             RegexOptions.IgnoreCase);
         private static readonly Regex NotClothes = new Regex("marshmallow", RegexOptions.IgnoreCase);
 
@@ -106,7 +106,8 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             var animator = root.GetComponent<Animator>();
             var hips = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
             var result = new List<GameObject>();
-            foreach (Transform child in root.transform) CollectClothes(child, placed, hips, result);
+            foreach (Transform child in root.transform)
+                if (!IsPanties(child)) CollectClothes(child, placed, hips, result);
             return result;
         }
 
@@ -125,12 +126,21 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
             var inside = new List<GameObject>();
             var all = true;
-            foreach (Transform child in t) all &= CollectClothes(child, placed, hips, inside);
+            foreach (Transform child in t) all &= !IsPanties(child) && CollectClothes(child, placed, hips, inside);
             // No meshes at all (menus, colliders, contacts): not clothes, and nothing that keeps a group from being clothes.
             if (inside.Count == 0) return all;
             if (all) result.Add(go);
             else result.AddRange(inside);
             return all;
+        }
+
+        // "Pants" is trousers on some avatars and panties on others; next to a bra it is the second.
+        private static bool IsPanties(Transform t)
+        {
+            if (!Regex.IsMatch(t.name, @"(?<![a-z])pants?(?![a-z])|パンツ", RegexOptions.IgnoreCase)) return false;
+            foreach (Transform other in t.parent)
+                if (Regex.IsMatch(other.name, @"(?<![a-z])bras?(?![a-z])|ブラ(?!ウス|ック|ウン)", RegexOptions.IgnoreCase)) return true;
+            return false;
         }
 
         private static bool IsMesh(GameObject go) => go.GetComponent<SkinnedMeshRenderer>() != null || go.GetComponent<MeshRenderer>() != null;

@@ -87,6 +87,22 @@ namespace Miffin.AvatarAssembler
 
         public static bool IsPsdOnly(string fileName) => Psd.IsMatch(fileName) && !Material.IsMatch(fileName);
 
+        /// <summary>
+        /// Whether to look in a package for the materials of a part. Names mislead ("3_Lady Aurora_Resources" reads as an
+        /// outfit), so a package taken for an outfit counts too: anywhere when it is known to hold no prefab, otherwise
+        /// only right beside the part, as reading every outfit would be slow. The GUIDs in it decide in the end.
+        /// </summary>
+        public static bool MayHoldMaterials(LibraryItem package, LibraryItem part, string baseId, bool noPrefab)
+        {
+            if (package.partMode == PartMode.Skip) return false;
+            if (package.bases.Count > 0 && !package.bases.Contains(baseId, StringComparer.OrdinalIgnoreCase)) return false;
+            if (package.kind == AssetKind.Texture || package.kind == AssetKind.Unknown || noPrefab) return true;
+            if (package.kind != AssetKind.Outfit && package.kind != AssetKind.Accessory && package.kind != AssetKind.Hair) return false;
+            // A zip can hold its own materials next to the package for each avatar.
+            if (package == part) return package.IsZip && package.innerPackages.Count > 1;
+            return SharedFolders(package.relativePath, part.relativePath) == part.relativePath.Split('/').Length - 1;
+        }
+
         /// <summary>How many folders two library paths share. A creator's packages for one outfit sit together.</summary>
         public static int SharedFolders(string a, string b)
         {

@@ -12,5 +12,7 @@
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/MeshIslands.cs" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/UnityPackageReader.cs" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/MaterialLinks.cs" />
+    <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/LibraryItem.cs" />
+    <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/AssetKind.cs" />
   </ItemGroup>
 </Project>
