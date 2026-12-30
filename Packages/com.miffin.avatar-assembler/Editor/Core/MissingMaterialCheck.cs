@@ -26,6 +26,8 @@ namespace Miffin.AvatarAssembler
         {
             var mesh = r is SkinnedMeshRenderer smr ? smr.sharedMesh : r is MeshRenderer ? r.GetComponent<MeshFilter>()?.sharedMesh : null;
             if (mesh == null) return false;
+            // Scaled to nothing: a helper such as a height marker, never seen. Skinned meshes follow their bones instead.
+            if (r is MeshRenderer && r.transform.lossyScale == Vector3.zero) return false;
             var materials = r.sharedMaterials;
             for (var i = 0; i < mesh.subMeshCount; i++)
                 if (mesh.GetIndexCount(i) > 0 && (i >= materials.Length || materials[i] == null)) return true;
