@@ -210,7 +210,8 @@ def test(target):
 
 
 if __name__ == "__main__":
-    wanted = [int(a) for a in sys.argv[1:] if a.isdigit()]      # e.g. "32000", to run one on its own
+    # "-- 32000" runs one size on its own. Before the "--" are Blender's own arguments.
+    wanted = [int(a) for a in sys.argv[sys.argv.index("--") + 1:]] if "--" in sys.argv else []
     for target in wanted or (70000, 32000, 14000):
         test(target)
     print("\nAll Blender step tests passed.")
