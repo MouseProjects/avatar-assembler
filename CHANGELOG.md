@@ -36,10 +36,20 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - A Blender on the PC is used when it is 5.2 or newer. Without one, the build downloads Blender once from blender.org
   (about 400 MB, kept in `%LOCALAPPDATA%\Mouseembler`). If Blender can't be used, Meshia reduces the scene as before.
 - **Settings > Blender**: turn it off, or pick a blender.exe.
+- **Marshmallow chest physics** (tick box in the Outfits section), using your own copy of
+  [Marshmallow PB](https://booth.pm/ja/items/4511536), a paid asset by wataameya. The first tick asks for the file or
+  folder and remembers it (change it in Settings > Marshmallow PB); a button opens the Booth page if you don't have it.
+  Nothing from Marshmallow PB is included in Mouseembler.
+  - Build Avatar imports it with its additional preset packs and sets it up: with the avatar's own preset when there is
+    one (Kaguya, for example), otherwise fitted to the breast bones and chest mesh.
+  - It replaces the chest PhysBones of the avatar and its outfits in that scene only.
+  - It uses 18 PhysBones, so it goes in the **Poor** and **Full** scenes. Excellent, Good and Medium scenes keep the
+    avatar's own chest PhysBones. PC VRChat only; VRM files are not affected.
 
 ### Fixed
 - Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
 - Props left out of a ranked scene no longer count towards its triangles, so the avatar isn't reduced more than needed.
+- Rank measurements no longer count objects tagged EditorOnly, which the upload leaves out.
 
 ## [1.6.1] - 2026-12-16
 

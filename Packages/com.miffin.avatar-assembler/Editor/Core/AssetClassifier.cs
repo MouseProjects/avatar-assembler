@@ -58,7 +58,7 @@ namespace Miffin.AvatarAssembler
             { "outfits", "outfit", "oufits", "clothes", "clothing", "costumes", "衣装", "model", "models", "base", "素体" };
 
         private static readonly string[] MaterialWords = { "material", "materials", "matpack", "materialpack", "materialpackage", "mat&tex", "マテリアル", "psd" };
-        private static readonly string[] FileToolWords = { "facetracking", "face tracking", "face_tracking", "mochifitter", "blendshare" };
+        private static readonly string[] FileToolWords = { "facetracking", "face tracking", "face_tracking", "mochifitter", "blendshare", "marshmallow", "marshmello", "ましゅまろ", "マシュマロ" };
 
         public static Guess Classify(string relativePath, IList<KnownBase> knownBases)
         {

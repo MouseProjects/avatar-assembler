@@ -29,7 +29,11 @@ namespace Miffin.AvatarAssembler.VRChat
             if (budget == null || budget.Unlimited || ctx.target == null || ctx.target.Target != AvatarTargets.PcVrchat)
                 return;
 
-            var all = ctx.root.GetComponentsInChildren<VRCPhysBone>(true);
+            var maxPhysBones = budget.physBones - ctx.reservedPhysBones;
+            var maxTransforms = budget.physBoneTransforms - ctx.reservedPhysBoneTransforms;
+            var maxColliders = budget.colliders - ctx.reservedColliders;
+            var maxChecks = budget.collisionChecks - ctx.reservedCollisionChecks;
+            var all = ctx.root.GetComponentsInChildren<VRCPhysBone>(true).Where(pb => !ctx.keep.Contains(pb)).ToArray();
             var scored = all.Select(pb => new { pb, transforms = AffectedTransforms(pb), weight = Weight(pb) })
                 .OrderByDescending(x => x.weight)
                 .ThenBy(x => x.transforms)
@@ -39,8 +43,8 @@ namespace Miffin.AvatarAssembler.VRChat
             var transformsUsed = 0;
             foreach (var x in scored)
             {
-                if (kept.Count >= budget.physBones) break;
-                if (transformsUsed + x.transforms > budget.physBoneTransforms) continue;
+                if (kept.Count >= maxPhysBones) break;
+                if (transformsUsed + x.transforms > maxTransforms) continue;
                 kept.Add(x.pb);
                 transformsUsed += x.transforms;
             }
@@ -59,7 +63,7 @@ namespace Miffin.AvatarAssembler.VRChat
                 foreach (var c in pb.colliders.Where(c => c != null))
                     uses[c] = uses.TryGetValue(c, out var n) ? n + 1 : 1;
             var keptColliders = new HashSet<VRCPhysBoneColliderBase>(
-                uses.OrderByDescending(kv => kv.Value).Take(budget.colliders).Select(kv => kv.Key));
+                uses.OrderByDescending(kv => kv.Value).Take(maxColliders).Select(kv => kv.Key));
             foreach (var pb in kept)
             {
                 pb.colliders.RemoveAll(c => c == null || !keptColliders.Contains(c));
@@ -70,7 +74,7 @@ namespace Miffin.AvatarAssembler.VRChat
             int Checks() => kept.Sum(pb => AffectedTransforms(pb) * pb.colliders.Count);
             foreach (var pb in kept.OrderByDescending(pb => AffectedTransforms(pb) * pb.colliders.Count).ToList())
             {
-                if (Checks() <= budget.collisionChecks) break;
+                if (Checks() <= maxChecks) break;
                 pb.colliders.Clear();
                 EditorUtility.SetDirty(pb);
             }
@@ -79,17 +83,18 @@ namespace Miffin.AvatarAssembler.VRChat
             var removedColliders = 0;
             foreach (var c in ctx.root.GetComponentsInChildren<VRCPhysBoneCollider>(true))
             {
-                if (stillUsed.Contains(c)) continue;
+                if (stillUsed.Contains(c) || ctx.keep.Contains(c)) continue;
                 Remove(c);
                 removedColliders++;
             }
 
             ctx.result.Add(CheckSeverity.Ok,
-                $"{budget.name} PhysBone budget: kept {kept.Count} of {all.Length} PhysBones ({transformsUsed} bones moving, limit {budget.physBoneTransforms}) " +
-                $"and {stillUsed.Count} colliders; {removed} PhysBones and {removedColliders} colliders removed in this scene only.");
+                $"{budget.name} PhysBone budget: kept {kept.Count} of {all.Length} PhysBones ({transformsUsed} bones moving, limit {maxTransforms}) " +
+                $"and {stillUsed.Count} colliders; {removed} PhysBones and {removedColliders} colliders removed in this scene only." +
+                (ctx.reservedPhysBones > 0 ? $" Room for {ctx.reservedPhysBones} chest PhysBones was set aside." : ""));
         }
 
-        private static void Remove(Component c)
+        internal static void Remove(Component c)
         {
             if (c == null) return;
             try
