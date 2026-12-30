@@ -227,6 +227,10 @@ def prepare(info, s):
     uv = np.round(s.uvs[0][w.corner.ravel(), :2] * 8192).astype("i8") if s.uvs else np.zeros((w.tri.size, 2), "i8")
     spot = rows(np.c_[w.tri.ravel(), uv]).reshape(-1, 3)
     w.island = charts(spot, int(spot.max()) + 1)
+    # A sheet drawn from both sides with the same Unity vertices is two surfaces here but one chart. Kept together,
+    # because a reduced triangle only knows its chart.
+    first = int(w.island.max()) + 1
+    w.island = charts(np.c_[w.island, w.chart + first, w.island], first + int(w.chart.max()) + 1)
     w.island_of_chart = np.zeros(w.chart.max() + 1, "i8")
     w.island_of_chart[w.chart] = w.island
     w.seams = seam_points(w.tri, spot)
@@ -242,13 +246,18 @@ def importance_of(w, detail_bones):
     if s.bone_index is not None and len(detail_bones):
         value = np.maximum(value, (np.isin(s.bone_index, detail_bones) * s.bone_weight).sum(axis=1))
     if len(s.shapes) >= 8:
+        # Only on the head: many bodies have dozens of shapes that thin them under clothes, which nobody looks at.
+        face = 1.0
+        if s.bone_index is not None and w.info.get("faceBones") is not None:
+            face = (np.isin(s.bone_index, w.info["faceBones"]) * s.bone_weight).sum(axis=1)
         # How many blend shapes move a vertex: the mouth and eyelids are in dozens, a body slider moves in one or two.
         moved = np.zeros(n, "f4")
         limit = float(np.ptp(s.pos, axis=0).max()) * 1e-3
         for index, dpos, _ in s.shapes:
             moved[index[np.linalg.norm(dpos, axis=1) > limit]] += 1
-        value = np.maximum(value, np.clip(moved / 6.0, 0, 1))
+        value = np.maximum(value, np.clip(moved / 6.0, 0, 1) * face)
     value = value[w.vertex]
+    w.bonus = 1.0 + float(value[w.tri].mean())       # a face or a hand gets a bigger share of the limit than a sleeve
     value[w.seams] = 1.0     # edges of trims, eyes and other textures: they show when they move
     return value
 
@@ -281,20 +290,26 @@ def build(w, importance):
     for b in w.bones:
         ob.vertex_groups.new(name=str(int(b)))
     ob.vertex_groups.new(name=IMPORTANCE)
-    ob.vertex_groups.active_index = len(w.bones)
+    ob.vertex_groups.new(name=IMPORTANCE + "_seams")
     slot = {int(b): i for i, b in enumerate(w.bones)}
     bm = bmesh.new()
     bm.from_mesh(me)
     deform = bm.verts.layers.deform.verify()
     bi = s.bone_index[w.vertex].tolist() if s.bone_index is not None else None
     bw = s.bone_weight[w.vertex].tolist() if s.bone_index is not None else None
+    seam = np.zeros(len(w.pos), bool)
+    seam[w.seams] = True
+    w.seam_share = float(seam.mean())
     for i, v in enumerate(bm.verts):
         d = v[deform]
         if bi is not None:
             for b, x in zip(bi[i], bw[i]):
                 if x > 0:
                     d[slot[b]] = d.get(slot[b], 0.0) + x
-        d[len(w.bones)] = float(importance[i])
+        # Never a full 1: Blender takes that as "don't touch", however low the factor is.
+        d[len(w.bones)] = d[len(w.bones) + 1] = 0.95 * float(importance[i])
+        if seam[i]:
+            d[len(w.bones) + 1] = 1.0       # the second group does hold the texture edges fast
     bm.to_mesh(me)
     bm.free()
 
@@ -319,7 +334,7 @@ def get(data, prop, count, width, dtype="f4"):
     return a.reshape(-1, width) if width > 1 else a
 
 
-def collapse(w, ratio, factor):
+def collapse(w, ratio, factor, hold_seams=False):
     """A reduced copy of the prepared mesh."""
     # Blender takes the ratio over the selected part only; ask for more there so the whole mesh ends at the ratio.
     ratio = min(1.0, max(0.01, 1 - (1 - ratio) / max(w.free_share, 1e-6)))
@@ -327,6 +342,7 @@ def collapse(w, ratio, factor):
     ob.data = w.object.data.copy()
     bpy.context.scene.collection.objects.link(ob)
     bpy.context.view_layer.objects.active = ob
+    ob.vertex_groups.active_index = len(w.bones) + (1 if hold_seams else 0)
     for other in bpy.context.selected_objects:
         other.select_set(False)
     ob.select_set(True)
@@ -370,13 +386,25 @@ def detail_share(w, ob):
 
 def reduce_to(w, ratio):
     """Reduces to a share of the triangles; faces and hands keep a bigger share than the rest."""
-    if not 0.002 < w.detail.mean() < 0.9:
+    # Holding every texture edge fast gives the cleanest trims, when there is room for it.
+    if 0 < w.seam_share < ratio * 0.7:
+        ob = search(w, ratio, True)
+        if triangles(ob) <= ratio * 1.03 * len(w.tri):
+            return ob
+        discard(ob)
+    return search(w, ratio, False)
+
+
+def search(w, ratio, hold_seams):
+    part = float(w.detail.mean())
+    if not 0.002 < part < 0.9:
         return collapse(w, ratio, 0.0)
-    want = min(1.0, ratio * DETAIL_KEEP)
+    # The rest still keeps at least half its share, so the more of a mesh is detail, the less extra it can have.
+    want = min(1.0, ratio * min(DETAIL_KEEP, (1 - 0.5 * (1 - part)) / part))
     low, high, best, best_miss = -7.0, 1.0, None, None
     for _ in range(6):
         middle = (low + high) / 2
-        ob = collapse(w, ratio, 10.0 ** middle)
+        ob = collapse(w, ratio, 10.0 ** middle, hold_seams)
         share = detail_share(w, ob)
         # Too much protection can stop Blender before it gets to the ratio; the ratio matters more than the detail.
         over = max(0.0, triangles(ob) / len(w.tri) - ratio * 1.03)
@@ -672,19 +700,21 @@ def shares(works, target, floor_of):
         group = [w for w in works if w.info["prop"] == prop]
         other = sum(w.triangles * share.get(id(w), PROP_FLOOR) for w in works if w.info["prop"] != prop)
         room = target - other
+        # A mesh's share is the common level times its bonus, never more than all of it.
+        rate = (lambda w: 1.0) if prop else (lambda w: w.bonus)
         free, fixed = list(group), 0.0
         level = 1.0
         while free:
-            level = (room - fixed) / max(1, sum(w.triangles for w in free))
-            stuck = [w for w in free if floor_of(w) > level]
+            level = (room - fixed) / max(1, sum(w.triangles * rate(w) for w in free))
+            stuck = [w for w in free if floor_of(w) > level * rate(w)] or [w for w in free if level * rate(w) > 1.0]
             if not stuck:
                 break
             for w in stuck:
-                share[id(w)] = floor_of(w)
-                fixed += w.triangles * floor_of(w)
+                share[id(w)] = min(1.0, max(level * rate(w), floor_of(w)))
+                fixed += w.triangles * share[id(w)]
                 free.remove(w)
         for w in free:
-            share[id(w)] = min(1.0, max(level, PROP_FLOOR if prop else 0.02))
+            share[id(w)] = min(1.0, max(level * rate(w), PROP_FLOOR if prop else 0.02))
     return share
 
 
@@ -716,8 +746,7 @@ def main(job_path):
             log(f"{total:,} triangles is over the limit; trying again with {slack:g}x the drift allowed")
             results, keep = {}, results
             for w in works:
-                if lowest[id(w)] < 1.0 or keep[id(w)]["object"] is not None:
-                    lowest[id(w)] = 0.0 if len(w.tri) > MIN_TRIANGLES else 1.0
+                lowest[id(w)] = 0.0 if len(w.tri) > MIN_TRIANGLES else 1.0
                 if keep[id(w)]["object"] is not None:
                     discard(keep[id(w)]["object"])
         total = share_out(works, target, lowest, results, height, slack)
@@ -756,13 +785,14 @@ def share_out(works, target, lowest, results, height, slack):
         for w in works:
             ratio = share[id(w)]
             old = results.get(id(w))
-            if old and abs(old["ratio"] - ratio) < 0.001:
+            if old and min(abs(old["ratio"] - ratio), abs(old["asked"] - ratio)) < 0.001:
                 continue
             changed = True
             if old and old["object"] is not None:
                 discard(old["object"])
             results[id(w)] = settle(w, ratio, height, slack)
-            if results[id(w)]["ratio"] > ratio + 0.003:
+            results[id(w)]["asked"] = ratio
+            if results[id(w)]["ratio"] > ratio * 1.05 + 0.002:
                 lowest[id(w)] = results[id(w)]["ratio"]      # its checks don't allow less
                 limited = True
         total = sum(r["triangles"] for r in results.values())
@@ -779,7 +809,7 @@ def settle(w, ratio, height, slack):
     """The wanted share if it passes every check, or the smallest one found above it that does."""
     if ratio >= 0.97 or len(w.tri) <= MIN_TRIANGLES:
         return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": ""}
-    wanted, note = ratio, ""
+    wanted, why_not = ratio, ""
     w.frozen[:] = False
     for attempt in range(REPAIRS * 4):
         select_free(w)
@@ -792,10 +822,11 @@ def settle(w, ratio, height, slack):
         ob = reduce_to(w, ratio)
         bad, gap, why = check(w, ob, height, slack)
         if not bad.any():
-            return {"object": ob, "ratio": ratio, "triangles": triangles(ob), "gap": gap,
-                    "note": note if ratio > wanted + 0.003 else ""}
+            kept = triangles(ob) / w.triangles       # what it really came to, which can be more than asked for
+            return {"object": ob, "ratio": kept, "triangles": triangles(ob), "gap": gap,
+                    "note": f"kept {kept:.0%} instead of its {wanted:.0%} share ({why_not})" if why_not and kept > wanted * 1.05 + 0.002 else ""}
         discard(ob)
-        note = f"kept {ratio:.0%} instead of its {wanted:.0%} share ({why})"
+        why_not = why
         before = w.frozen.copy()
         w.frozen[w.tri[bad[w.tri].any(axis=1)].ravel()] = True
         stuck = attempt % REPAIRS == REPAIRS - 1 or (w.frozen == before).all()
@@ -803,7 +834,7 @@ def settle(w, ratio, height, slack):
             # Trouble all over: this mesh can't go this low. Start afresh, a little higher.
             w.frozen[:] = False
             ratio = min(1.0, ratio * 1.15 + 0.005)
-    return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": "left as it was: " + note}
+    return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": f"left as it was ({why_not or 'too much of it has to stay in place'})"}
 
 
 if __name__ == "__main__":
