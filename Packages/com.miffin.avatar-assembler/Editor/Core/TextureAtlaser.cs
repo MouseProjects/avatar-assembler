@@ -19,6 +19,10 @@ namespace Miffin.AvatarAssembler
         public int Order => 120;
 
         private const int MaxSourceSize = 1024;
+        /// <summary>Plain colours and other tiny textures are enlarged to this, or they are gone in the smaller mipmaps.</summary>
+        private const int MinSourceSize = 64;
+        /// <summary>Each texture's own edge pixels repeated around it, so its neighbours don't blend in from a distance.</summary>
+        private const int Border = 16;
 
         private class Source
         {
@@ -55,10 +59,18 @@ namespace Miffin.AvatarAssembler
             foreach (var group in sources.Values.GroupBy(s => s.cutout))
             {
                 var list = group.ToList();
-                foreach (var s in list) s.pixels = ReadMainTexture(s.material);
+                var inner = new List<Rect>();
+                foreach (var s in list)
+                {
+                    s.pixels = WithBorder(ReadMainTexture(s.material), out var r);
+                    inner.Add(r);
+                }
                 var atlas = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-                var rects = atlas.PackTextures(list.Select(s => s.pixels).ToArray(), 4, maxAtlas, false);
-                for (var i = 0; i < list.Count; i++) list[i].rect = rects[i];
+                var rects = atlas.PackTextures(list.Select(s => s.pixels).ToArray(), 0, maxAtlas, false);
+                for (var i = 0; i < list.Count; i++)
+                    list[i].rect = new Rect(rects[i].x + inner[i].x * rects[i].width, rects[i].y + inner[i].y * rects[i].height,
+                        inner[i].width * rects[i].width, inner[i].height * rects[i].height);
+                FillEmpty(atlas, rects);
 
                 var name = group.Key ? "atlas_cutout" : "atlas_opaque";
                 var texPath = $"{folder}/{name}.png";
@@ -74,6 +86,9 @@ namespace Miffin.AvatarAssembler
                     ti.maxTextureSize = maxAtlas;
                     ti.textureCompression = TextureImporterCompression.CompressedHQ;
                     ti.streamingMipmaps = true;
+                    // Cutout parts (lace, hair ends) keep their size in the smaller mipmaps instead of thinning out.
+                    ti.mipMapsPreserveCoverage = group.Key;
+                    ti.alphaTestReferenceValue = 0.5f;
                     ti.SaveAndReimport();
                 }
 
@@ -136,6 +151,53 @@ namespace Miffin.AvatarAssembler
             ctx.result.Add(CheckSeverity.Ok,
                 $"{rank.name}: {sources.Count} materials packed into {groupMaterials.Count} atlased Poiyomi material(s) " +
                 $"({maxAtlas}px) on {meshCount} mesh(es), in {folder}. Normal maps and other effect textures are dropped for this rank.");
+        }
+
+        /// <summary>The texture, enlarged when tiny, with its edge pixels repeated around it. inner: where it sits in the result (0 to 1).</summary>
+        private static Texture2D WithBorder(Texture2D source, out Rect inner)
+        {
+            // Whole steps and no smoothing, so the squares of a small palette stay clean.
+            var step = Math.Max(1, Mathf.CeilToInt((float)MinSourceSize / Math.Min(source.width, source.height)));
+            if (Math.Max(source.width, source.height) * step > MaxSourceSize) step = Math.Max(1, MaxSourceSize / Math.Max(source.width, source.height));
+            int w = source.width * step, h = source.height * step, fullW = w + 2 * Border, fullH = h + 2 * Border;
+            var from = source.GetPixels32();
+            var to = new Color32[fullW * fullH];
+            for (var y = 0; y < fullH; y++)
+            {
+                var row = Mathf.Clamp(y - Border, 0, h - 1) / step * source.width;
+                for (var x = 0; x < fullW; x++) to[y * fullW + x] = from[row + Mathf.Clamp(x - Border, 0, w - 1) / step];
+            }
+            UnityEngine.Object.DestroyImmediate(source);
+            var result = new Texture2D(fullW, fullH, TextureFormat.RGBA32, false);
+            result.SetPixels32(to);
+            result.Apply();
+            inner = new Rect((float)Border / fullW, (float)Border / fullH, (float)w / fullW, (float)h / fullH);
+            return result;
+        }
+
+        /// <summary>
+        /// Space no texture uses gets the atlas' average colour, fully opaque. Left empty it is transparent, and in
+        /// small mipmaps that would cut holes in the parts packed next to it.
+        /// </summary>
+        private static void FillEmpty(Texture2D atlas, Rect[] rects)
+        {
+            int w = atlas.width, h = atlas.height;
+            var used = new bool[w * h];
+            foreach (var r in rects)
+            {
+                int x0 = Mathf.RoundToInt(r.xMin * w), x1 = Mathf.RoundToInt(r.xMax * w), y0 = Mathf.RoundToInt(r.yMin * h), y1 = Mathf.RoundToInt(r.yMax * h);
+                for (var y = Math.Max(0, y0); y < Math.Min(h, y1); y++)
+                for (var x = Math.Max(0, x0); x < Math.Min(w, x1); x++) used[y * w + x] = true;
+            }
+            var px = atlas.GetPixels32();
+            long red = 0, green = 0, blue = 0, count = 0;
+            for (var i = 0; i < px.Length; i++)
+                if (used[i] && px[i].a > 127) { red += px[i].r; green += px[i].g; blue += px[i].b; count++; }
+            if (count == 0) return;
+            var fill = new Color32((byte)(red / count), (byte)(green / count), (byte)(blue / count), 255);
+            for (var i = 0; i < px.Length; i++) if (!used[i]) px[i] = fill;
+            atlas.SetPixels32(px);
+            atlas.Apply();
         }
 
         private static Mesh MeshOf(Renderer r) =>

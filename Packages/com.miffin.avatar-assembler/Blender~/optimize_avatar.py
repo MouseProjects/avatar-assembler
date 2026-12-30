@@ -29,6 +29,10 @@ from mathutils.bvhtree import BVHTree
 IMPORTANCE = "mouseembler_importance"
 PROP_FLOOR = 0.2          # props go down to a fifth before the avatar and clothes lose anything
 DETAIL_KEEP = 2.0         # faces and hands keep about this many times the share the rest of the mesh keeps
+FAIR = 0.7                # no mesh is cut below this part of its fair share to make up for one that can't be cut
+UNDER = 0.006             # of avatar height: skin or cloth this close under another mesh counts as covered by it
+CLEAR = 0.0015            # and is kept at least this far under it
+PEAKS = 60                # points of a face kept in place because a blend shape moves them furthest
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
 # Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
 WORST_GAP = 0.008         # how far any bit of the original may end up from the new surface
@@ -243,6 +247,7 @@ def importance_of(w, detail_bones):
     """1 where cuts show most: hands, and skin that moves with blend shapes (mouth, eyes)."""
     s, n = w.source, len(w.source.pos)
     value = np.zeros(n, "f4")
+    w.peaks = np.zeros(0, "i8")
     if s.bone_index is not None and len(detail_bones):
         value = np.maximum(value, (np.isin(s.bone_index, detail_bones) * s.bone_weight).sum(axis=1))
     if len(s.shapes) >= 8:
@@ -256,10 +261,35 @@ def importance_of(w, detail_bones):
         for index, dpos, _ in s.shapes:
             moved[index[np.linalg.norm(dpos, axis=1) > limit]] += 1
         value = np.maximum(value, np.clip(moved / 6.0, 0, 1) * face)
+        w.peaks = peaks_of(w, limit, np.broadcast_to(face, n))
     value = value[w.vertex]
-    w.bonus = 1.0 + float(value[w.tri].mean())       # a face or a hand gets a bigger share of the limit than a sleeve
+    w.bonus = 1.0 + 1.5 * float(value[w.tri].mean())       # a face or a hand gets a bigger share of the limit than a sleeve
     value[w.seams] = 1.0     # edges of trims, eyes and other textures: they show when they move
     return value
+
+
+def peaks_of(w, limit, face):
+    """The points each blend shape of the face moves furthest (lip middle, mouth corners, eyelid). They decide how far
+    a mouth opens, and there are only a few, so they are cheap to keep."""
+    s, found = w.source, []
+    apart = 0.02 * float(np.ptp(w.pos, axis=0).max())
+    for turn in range(3):                    # first the furthest point of every shape, then the second, and so on
+        for index, dpos, _ in s.shapes:
+            far = np.zeros(len(s.pos), "f4")
+            far[index] = np.linalg.norm(dpos, axis=1)
+            far = (far * (face > 0.5))[w.vertex]
+            top = float(far.max())
+            if top <= limit:
+                continue
+            for _ in range(turn):
+                far[np.linalg.norm(w.pos - w.pos[int(far.argmax())], axis=1) < apart] = 0
+            best = int(far.argmax())
+            if far[best] < 0.9 * top or (found and np.linalg.norm(w.pos[found] - w.pos[best], axis=1).min() < apart * 0.25):
+                continue
+            found.append(best)
+            if len(found) >= PEAKS:
+                return np.array(found)
+    return np.array(found, "i8")
 
 
 def build(w, importance):
@@ -300,6 +330,8 @@ def build(w, importance):
     seam = np.zeros(len(w.pos), bool)
     seam[w.seams] = True
     w.seam_share = float(seam.mean())
+    peak = np.zeros(len(w.pos), bool)
+    peak[w.peaks] = True
     for i, v in enumerate(bm.verts):
         d = v[deform]
         if bi is not None:
@@ -310,6 +342,8 @@ def build(w, importance):
         d[len(w.bones)] = d[len(w.bones) + 1] = 0.95 * float(importance[i])
         if seam[i]:
             d[len(w.bones) + 1] = 1.0       # the second group does hold the texture edges fast
+        if peak[i]:
+            d[len(w.bones)] = d[len(w.bones) + 1] = 1.0
     bm.to_mesh(me)
     bm.free()
 
@@ -398,7 +432,7 @@ def reduce_to(w, ratio):
 def search(w, ratio, hold_seams):
     part = float(w.detail.mean())
     if not 0.002 < part < 0.9:
-        return collapse(w, ratio, 0.0)
+        return collapse(w, ratio, 1e-7 if len(w.peaks) else 0.0)      # next to nothing, but the peaks stay put
     # The rest still keeps at least half its share, so the more of a mesh is detail, the less extra it can have.
     want = min(1.0, ratio * min(DETAIL_KEEP, (1 - 0.5 * (1 - part)) / part))
     low, high, best, best_miss = -7.0, 1.0, None, None
@@ -693,6 +727,12 @@ def lock_shared_edges(works, height):
                 w.locked[v] = True
 
 
+def fair_share(w, works, target):
+    main = [x for x in works if not x.info["prop"]]
+    room = target - sum(x.triangles * PROP_FLOOR for x in works if x.info["prop"])
+    return min(1.0, max(0.0, room) / max(1, sum(x.triangles * x.bonus for x in main)) * w.bonus)
+
+
 def shares(works, target, floor_of):
     """The share of its triangles each mesh keeps: props are cut first, then avatar and clothes evenly."""
     share = {}
@@ -735,23 +775,35 @@ def main(job_path):
     lock_shared_edges(works, height)
     lowest = {}
     for w in works:
+        w.bonus, w.slack = 1.0, 1.0
         small = len(w.tri) <= MIN_TRIANGLES
         lowest[id(w)] = 1.0 if small else 0.0
         if not small:
             build(w, importance_of(w, w.info["detailBones"]))
 
     results = {}
-    for slack in SLACK:
-        if slack > 1:
-            log(f"{total:,} triangles is over the limit; trying again with {slack:g}x the drift allowed")
-            results, keep = {}, results
+    fair = {id(w): 0.0 if w.info["prop"] else FAIR * fair_share(w, works, target) for w in works}
+    for slack in SLACK + (None,):
+        if slack is None:
+            log(f"{total:,} triangles is over the limit; cutting the other meshes below their fair share")
+            fair = {k: 0.0 for k in fair}
+        elif slack > 1:
+            log(f"{total:,} triangles is over the limit; allowing {slack:g}x the drift where a mesh kept too much")
+        if slack != 1:
             for w in works:
-                lowest[id(w)] = 0.0 if len(w.tri) > MIN_TRIANGLES else 1.0
-                if keep[id(w)]["object"] is not None:
-                    discard(keep[id(w)]["object"])
-        total = share_out(works, target, lowest, results, height, slack)
+                kept = results[id(w)]
+                if slack and not w.info["prop"] and kept["ratio"] <= fair_share(w, works, target) * 1.05:
+                    continue                         # not the one that is in the way: it keeps the strict checks
+                if slack:
+                    w.slack = slack
+                    lowest[id(w)] = 1.0 if len(w.tri) <= MIN_TRIANGLES else 0.0
+                    if kept["object"] is not None:
+                        discard(kept["object"])
+                    del results[id(w)]
+        total = share_out(works, target, lowest, fair, results, height)
         if total <= target:
             break
+    tuck(works, results, height)
 
     report = {"blender": bpy.app.version_string, "triangles": 0, "meshes": []}
     for i, w in enumerate(works):
@@ -776,11 +828,81 @@ def main(job_path):
     log(f"Done in {report['seconds']} s: {report['triangles']:,} triangles")
 
 
-def share_out(works, target, lowest, results, height, slack):
+def to_world(w):
+    """The mesh's own space -> the assembled avatar, as a matrix and an offset; None when bones bend it."""
+    a = np.c_[w.pos, np.ones(len(w.pos))].astype("f8")
+    fit = np.linalg.lstsq(a, w.world.astype("f8"), rcond=None)[0]
+    off = np.abs(a @ fit - w.world).max()
+    return (fit[:3], fit[3]) if off < 0.002 * float(np.ptp(w.world, axis=0).max()) else None
+
+
+def tuck(works, results, height):
+    """Feet in shoes, skin under sleeves: layers are reduced separately, so a flatter outer one can end up behind the
+    inner one. What was just under another mesh is moved back under it, by a few millimetres at most."""
+    reach, clear = UNDER * height, CLEAR * height
+    outer = []
+    for w in works:
+        if len(w.tri) == 0 or w.source.normal is None:
+            continue
+        fit = to_world(w) if len(w.pos) > 3 else None
+        ob = results[id(w)]["object"]
+        now = None
+        if ob is not None and fit is not None:
+            pos, tri = reduced_arrays(ob)
+            now = (pos @ fit[0] + fit[1], tri)
+        elif ob is None:
+            now = (w.world, w.tri)
+        if now is None:
+            continue
+        flip = 1.0
+        n = np.cross(w.world[w.tri[:, 1]] - w.world[w.tri[:, 0]], w.world[w.tri[:, 2]] - w.world[w.tri[:, 0]])
+        own = w.source.normal[w.corner].mean(axis=1) @ (np.linalg.inv(fit[0]).T if fit is not None else np.eye(3))
+        if np.einsum("ij,ij->i", n, own).sum() < 0:
+            flip = -1.0
+        outer.append((w, BVHTree.FromPolygons(w.world.tolist(), w.tri.tolist()), BVHTree.FromPolygons(now[0].tolist(), now[1].tolist()), flip, now, fit))
+    for w, _, _, _, now, fit in outer:
+        ob = results[id(w)]["object"]
+        if ob is None or fit is None:
+            continue
+        world, shift = now[0], np.zeros_like(now[0])
+        held = {tuple(p) for p in np.round(w.pos[w.locked], 6).tolist()}
+        for i, p in enumerate(world.tolist()):
+            if held and tuple(np.round(ob.data.vertices[i].co, 6).tolist()) in held:
+                continue
+            p = Vector(p)
+            for other, before, after, flip, _, _ in outer:
+                if other is w:
+                    continue
+                at, n, _, _ = before.find_nearest(p, reach)
+                # Covered: just under the original surface of the other mesh (or level with it).
+                if at is None or (p - at).dot(n) * flip > clear * 0.35:
+                    continue
+                at, n, _, _ = after.find_nearest(p, reach * 1.5)
+                if at is None:
+                    continue
+                need = clear + (p - at).dot(n) * flip
+                if need > 0:
+                    move = n * (-flip * min(need, reach))
+                    if move.length > np.linalg.norm(shift[i]):
+                        shift[i] = move
+        moved = np.linalg.norm(shift, axis=1) > 0
+        if not moved.any():
+            continue
+        local = (shift @ np.linalg.inv(fit[0])).astype("f4")
+        me = ob.data
+        layers = [me.vertices] + ([k.data for k in me.shape_keys.key_blocks] if me.shape_keys else [])
+        for data in layers:
+            co = get(data, "co", len(moved), 3)
+            data.foreach_set("co", (co + local).ravel())
+        me.update()
+        log(f"{w.info['name']}: {int(moved.sum()):,} points kept under the mesh that covers them")
+
+
+def share_out(works, target, lowest, fair, results, height):
     """Reduces every mesh to its share of the limit, moving triangles between meshes until the total fits."""
     goal = target * 0.995
     for _ in range(8):
-        share = shares(works, goal, lambda w: lowest[id(w)])
+        share = shares(works, goal, lambda w: max(lowest[id(w)], fair[id(w)]))
         changed = limited = False
         for w in works:
             ratio = share[id(w)]
@@ -790,7 +912,7 @@ def share_out(works, target, lowest, results, height, slack):
             changed = True
             if old and old["object"] is not None:
                 discard(old["object"])
-            results[id(w)] = settle(w, ratio, height, slack)
+            results[id(w)] = settle(w, ratio, height, w.slack)
             results[id(w)]["asked"] = ratio
             if results[id(w)]["ratio"] > ratio * 1.05 + 0.002:
                 lowest[id(w)] = results[id(w)]["ratio"]      # its checks don't allow less

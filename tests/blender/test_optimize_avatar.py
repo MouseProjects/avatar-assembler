@@ -203,7 +203,7 @@ def test(target):
     # The mouth shapes still open the mouth, by the same amount.
     s, o = by["Head"]
     for a, b in zip(s.shapes, o.shapes):
-        assert abs(a[1][:, 2].min() - b[1][:, 2].min()) < 0.0012 and len(b[2]) == len(b[0])
+        assert abs(a[1][:, 2].min() - b[1][:, 2].min()) < 0.0003 and len(b[2]) == len(b[0])
     # The bag gives way before the avatar does (props stop at a fifth).
     keep = {n: len(o.tris) / len(s.tris) for n, (s, o) in by.items()}
     assert keep["Bag"] <= min(v for n, v in keep.items() if n != "Bag") + 0.01 or keep["Bag"] <= oa.PROP_FLOOR, keep
@@ -283,6 +283,28 @@ def test_face(share):
     assert (facing > 0).any() and (facing < 0).any(), "a side of the lashes is gone"
 
 
+def test_layers(share):
+    """A foot in a shoe with 2 mm of room: it may not show through once both are reduced."""
+    bumpy = lambda u, v: 0.045 + 0.012 * np.sin(4 * np.pi * u) * np.sin(np.pi * v) + 0.004 * np.sin(18 * np.pi * u + 5 * v)
+    foot = grid(around(bumpy, lambda v: 0.3 * v), 160, 90, True)
+    shoe = grid(around(lambda u, v: bumpy(u, 0.1 + 0.4 * v) + 0.002, lambda v: 0.03 + 0.12 * v), 160, 40, True)
+    meshes = [("Stocking", surface([foot], two_bones(0, 1, 0.2)), False), ("Shoe", surface([shoe], two_bones(0, 0, 0)), False)]
+    before = sum(len(s.tris) for _, s, _ in meshes)
+    result, out = run(meshes, int(before * share))
+    o, s = out
+    tree = BVHTree.FromPolygons(s.pos.tolist(), s.tris.tolist())
+    outside = lambda p: (lambda h: h[0] is not None and (Vector(p) - h[0]).dot(h[1]) * np.sign(h[1].dot(Vector((h[0].x, h[0].y, 0)))) > 0.0003)(tree.find_nearest(Vector(p), 0.008))
+    # Points all over the stocking where the shoe covers it, clear of the shoe's rims.
+    rng = np.random.default_rng(1)
+    t = o.tris[rng.integers(0, len(o.tris), 6000)]
+    b = rng.dirichlet([1, 1, 1], 6000)
+    p = np.einsum("ij,ijk->ik", b, o.pos[t])
+    p = p[(p[:, 2] > 0.036) & (p[:, 2] < 0.144)]
+    out_share = np.mean([outside(q) for q in p.tolist()])
+    print(f"\nlayers at {share:.0%}: {out_share:.2%} of the covered stocking shows through the shoe")
+    assert out_share < 0.01
+
+
 def test_fussy(share):
     meshes = fussy_clothes()
     before = sum(len(s.tris) for _, s, _ in meshes)
@@ -306,21 +328,14 @@ def test_fussy(share):
     assert abs(trims(o) / trims(s) - 1) < 0.08, "the trims changed width"
 
 
+TESTS = {
+    "untouched": test_untouched, "70000": lambda: test(70000), "32000": lambda: test(32000), "14000": lambda: test(14000),
+    "face": lambda: (test_face(0.35), test_face(0.16)), "layers": lambda: (test_layers(0.2), test_layers(0.06)),
+    "fussy": lambda: (test_fussy(0.4), test_fussy(0.18)),
+}
+
 if __name__ == "__main__":
-    # "-- 32000" runs one size on its own. Before the "--" are Blender's own arguments.
-    wanted = [int(a) for a in sys.argv[sys.argv.index("--") + 1:] if a.isdigit()] if "--" in sys.argv else []
-    if "fussy" in sys.argv:
-        test_fussy(float(sys.argv[-1]))
-        wanted = [32000]
-    if "face" in sys.argv:
-        wanted = [70000]
-    for target in wanted or (70000, 32000, 14000):
-        test(target)
-    if "face" in sys.argv or not wanted:
-        test_untouched()
-        test_face(0.35)
-        test_face(0.16)
-    if not wanted:
-        test_fussy(0.4)
-        test_fussy(0.18)
+    # "-- face layers" runs only those. Before the "--" are Blender's own arguments.
+    for name in (sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []) or TESTS:
+        TESTS[name]()
     print("\nAll Blender step tests passed.")
