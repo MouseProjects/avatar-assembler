@@ -19,8 +19,8 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
         // Objects of a base that are part of the body, not clothes the outfit menu should hide.
         private static readonly Regex BodyPart = new Regex(
-            @"(?<![a-z])(body|face|head|hair|ears?|tails?|eyes?|teeth|tooth|tongue|lash(es)?|brows?|nails?|bras?|pant(y|ies)|horns?|wings?|halo|tattoos?)(?![a-z])" +
-            @"|mimi|kemo|shippo|underwear|下着|ブラ(?!ウス|ック|ウン)|パンティ|inner|armature|anchor|素体|体|髪|顔|耳|尻尾|しっぽ",
+            @"(?<![a-z])(body|face|head|hair|ears?|tails?|eyes?|teeth|tooth|tongue|lash(es)?|brows?|nails?|horns?|wings?|halo|tattoos?)(?![a-z])" +
+            @"|mimi|kemo|shippo|underwear|inner|armature|anchor|素体|体|髪|顔|耳|尻尾|しっぽ",
             RegexOptions.IgnoreCase);
         private static readonly Regex NotClothes = new Regex("marshmallow", RegexOptions.IgnoreCase);
 
@@ -38,6 +38,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 var removed = BaseClothes(ctx.root, placed);
                 if (outfits.Count > 0)
                 {
+                    removed.AddRange(UnderwearReplacedBy(outfits[0].instance, ctx.root, placed));
                     foreach (var go in removed)
                     {
                         go.SetActive(false);
@@ -67,11 +68,17 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 AddObjectToggle(baseItem, baseClothes);
                 foreach (var go in baseClothes) go.SetActive(false);
 
+                var underwear = outfits.Select(o => UnderwearReplacedBy(o.instance, ctx.root, placedRoots)).ToList();
                 for (var i = 0; i < outfits.Count; i++)
                 {
                     var o = outfits[i];
                     var item = CreateToggle(menu, Clean(o.instance.name), OutfitParameter, i + 1, isDefault: i == 0);
                     AddObjectToggle(item, new[] { o.instance });
+                    if (underwear[i].Count > 0)
+                    {
+                        AddObjectToggle(item, underwear[i], active: false);
+                        ctx.result.Add(CheckSeverity.Ok, $"{Clean(o.instance.name)} brings its own underwear; switched off with it: {string.Join(", ", underwear[i].Select(g => g.name))}.");
+                    }
                     o.instance.SetActive(false);
                 }
 
@@ -107,7 +114,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             var hips = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
             var result = new List<GameObject>();
             foreach (Transform child in root.transform)
-                if (!IsPanties(child)) CollectClothes(child, placed, hips, result);
+                if (UnderwearOf(child) == Underwear.None) CollectClothes(child, placed, hips, result);
             return result;
         }
 
@@ -126,7 +133,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
             var inside = new List<GameObject>();
             var all = true;
-            foreach (Transform child in t) all &= !IsPanties(child) && CollectClothes(child, placed, hips, inside);
+            foreach (Transform child in t) all &= UnderwearOf(child) == Underwear.None && CollectClothes(child, placed, hips, inside);
             // No meshes at all (menus, colliders, contacts): not clothes, and nothing that keeps a group from being clothes.
             if (inside.Count == 0) return all;
             if (all) result.Add(go);
@@ -134,13 +141,41 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             return all;
         }
 
-        // "Pants" is trousers on some avatars and panties on others; next to a bra it is the second.
-        private static bool IsPanties(Transform t)
+        /// <summary>The kind of underwear a base's object is, or None. See UnderwearNames.</summary>
+        private static Underwear UnderwearOf(Transform t)
         {
-            if (!Regex.IsMatch(t.name, @"(?<![a-z])pants?(?![a-z])|パンツ", RegexOptions.IgnoreCase)) return false;
-            foreach (Transform other in t.parent)
-                if (Regex.IsMatch(other.name, @"(?<![a-z])bras?(?![a-z])|ブラ(?!ウス|ック|ウン)", RegexOptions.IgnoreCase)) return true;
-            return false;
+            var besideBra = false;
+            if (t.parent != null)
+                foreach (Transform other in t.parent)
+                    if ((UnderwearNames.Match(other.name, false) & Underwear.Top) != 0) besideBra = true;
+            return UnderwearNames.Match(t.name, besideBra);
+        }
+
+        /// <summary>The base's own underwear that has to come off under an outfit, because the outfit brings its own.</summary>
+        private static List<GameObject> UnderwearReplacedBy(GameObject outfit, GameObject root, HashSet<GameObject> placed)
+        {
+            var result = new List<GameObject>();
+            var brought = UnderwearNames.BroughtBy(outfit.GetComponentsInChildren<Renderer>(true)
+                .Where(r => ShownIn(r.transform, outfit.transform) && IsMesh(r.gameObject)).Select(r => r.name));
+            if (brought == Underwear.None) return result;
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                var t = r.transform;
+                if (!IsMesh(r.gameObject) || !ShownIn(t, root.transform)) continue;
+                if (placed.Any(p => p != null && t.IsChildOf(p.transform))) continue;
+                var kind = UnderwearOf(t);
+                // A one-piece set only comes off when the outfit has both halves.
+                if (kind != Underwear.None && (kind & ~brought) == Underwear.None) result.Add(r.gameObject);
+            }
+            return result;
+        }
+
+        /// <summary>Switched on, apart from top itself, which the menu may have switched off.</summary>
+        private static bool ShownIn(Transform t, Transform top)
+        {
+            for (; t != null && t != top; t = t.parent)
+                if (!t.gameObject.activeSelf || t.CompareTag("EditorOnly")) return false;
+            return true;
         }
 
         private static bool IsMesh(GameObject go) => go.GetComponent<SkinnedMeshRenderer>() != null || go.GetComponent<MeshRenderer>() != null;
@@ -180,14 +215,15 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             return go;
         }
 
-        private static void AddObjectToggle(GameObject menuItem, IEnumerable<GameObject> targets)
+        private static void AddObjectToggle(GameObject menuItem, IEnumerable<GameObject> targets, bool active = true)
         {
-            var toggle = menuItem.AddComponent<ModularAvatarObjectToggle>();
+            var toggle = menuItem.GetComponent<ModularAvatarObjectToggle>();
+            if (toggle == null) toggle = menuItem.AddComponent<ModularAvatarObjectToggle>();
             foreach (var t in targets)
             {
                 var reference = new AvatarObjectReference();
                 reference.Set(t);
-                toggle.Objects.Add(new ToggledObject { Object = reference, Active = true });
+                toggle.Objects.Add(new ToggledObject { Object = reference, Active = active });
             }
         }
 

@@ -63,8 +63,8 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   found in the avatar folder (for an extra part from elsewhere: in that part's own folder) and imported with it. Packages with only PSD files are left out.
 - The build report now warns when a mesh still has no material, and names it.
 - **The avatar's own clothes showing under an outfit** when they sit in a group, like Kaguya's school outfit. They are
-  now taken off, or switched in the Outfits menu, like single pieces were before. Underwear (Bra, Pants)
-  stays on, as part of the body.
+  now taken off, or switched in the Outfits menu, like single pieces were before. Its underwear (Bra, Pants)
+  stays on as part of the body, except under an outfit that brings its own.
 - Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
 - Plain-coloured clothes (black stockings, for example) in ranked scenes no longer turn see-through from a distance:
   tiny textures get a proper place in the texture atlas, with a border around every texture.
