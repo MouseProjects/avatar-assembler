@@ -742,14 +742,14 @@ foreach ($col in @(@('use', 'Use', 'Check', 40), @('name', 'Package', 'Text', 27
     }
     $dc.Name = $col[0]; $dc.HeaderText = $col[1]; $dc.FillWeight = $col[3]; $dc.SortMode = 'NotSortable'
     if ($col[2] -eq 'Text') { $dc.ReadOnly = $true }
-    if ($col[2] -eq 'Combo') { $dc.FlatStyle = 'Flat' }
+    if ($col[2] -eq 'Combo') { $dc.FlatStyle = 'Flat'; $dc.MinimumWidth = $col[3] }
     [void]$partGrid.Columns.Add($dc)
 }
 [void]$partGrid.Columns['slot'].Items.AddRange([object[]]@($partSlotOf.Keys))
 [void]$partGrid.Columns['mode'].Items.AddRange([object[]]@($PartModes['add'], $PartModes['replace'], $PartModes['full']))
 $cardP.Controls.Add($partGrid)
-$partNote = New-Text $cardP 'Side by side: worn next to the avatar''s own, with a menu toggle. Replace: its own part is taken off in the scenes; the imported avatar is not changed.' 16 350 'muted' ($W - 32)
-$partNote2 = New-Text $cardP 'Both go in every ticked rank. Full scene only: a menu toggle in the Full scene.' 16 368 'muted' ($W - 32)
+$partNote = New-Text $cardP 'Side by side: worn next to the avatar''s own, with a menu toggle. Replace: its own part is taken off.' 16 348 'muted' ($W - 32)
+$partNote2 = New-Text $cardP 'Both go in every ticked rank. Full scene only: a menu toggle in the Full scene. The imported avatar is never changed.' 16 369 'muted' ($W - 32)
 
 # Performance ranks card: which scenes to make.
 $cardR = New-Card $body 'Performance ranks' 20 576 $W 118
@@ -880,7 +880,10 @@ $partGrid.Add_CellValueChanged({
     try {
         # Only a known body part has something to replace.
         $slot = [string]$row.Cells['slot'].Value; $mode = [string]$row.Cells['mode'].Value
-        if ($mode -eq $PartModes['replace'] -and -not $partSlotOf[$slot]) { $row.Cells['mode'].Value = $PartModes['add'] }
+        if ($mode -eq $PartModes['replace'] -and -not $partSlotOf[$slot]) {
+            $row.Cells['mode'].Value = $PartModes['add']
+            [void]$partGrid.RefreshEdit()   # the open drop-down keeps the refused choice otherwise
+        }
     } finally { $script:partsLoading = $false }
     $choice = Get-PartRow $row
     $script:partChoices = @($script:partChoices | Where-Object { $_.avatar -ne $choice.avatar -or $_.path -ne $choice.path }) + $choice
@@ -909,6 +912,7 @@ function Add-PartPath([string[]]$paths) {
     foreach ($p in $paths) { if ($p -and -not $partPaths.Items.Contains($p)) { [void]$partPaths.Items.Add($p) } }
     $settings.extraPartPaths = @($partPaths.Items | ForEach-Object { [string]$_ }); Save-Settings
     Update-PartList
+    if ($paths.Count -and $script:marshmallowSkipped) { Show-Message 'Marshmallow is chest physics with its own setup, not a part to wear, so it is not in this list.' | Out-Null }
 }
 $partAddDir.Add_Click({ $r = Select-Folder ''; if ($r) { Add-PartPath @($r) } })
 $partAddFile.Add_Click({

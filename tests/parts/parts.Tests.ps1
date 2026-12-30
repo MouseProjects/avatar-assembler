@@ -20,6 +20,9 @@ try {
     Check 'extracted package wins over its zip' ([IO.Path]::GetExtension(($list | Where-Object Name -eq 'WolfEars').Path)) '.unitypackage'
     Check 'extra flag' (@($list | Where-Object Extra).Count) 4
     Check 'avatar folder added as an extra too: no doubles' (@(Get-PartCandidates (Join-Path $tmp 'Karin') @((Join-Path $tmp 'Karin/Accessories')) | Where-Object Name -eq 'WolfEars').Count) 1
+    Check 'marshmallow not reported when there is none' $script:marshmallowSkipped 'False'
+    $null = Get-PartCandidates '' @((Join-Path $tmp 'Extras [new]'))
+    Check 'marshmallow reported when skipped' $script:marshmallowSkipped 'True'
     Check 'nothing picked' (@(Get-PartCandidates '' @()).Count) 0
     Check 'labels' "$(Get-SlotLabel 'ears,tail')|$(Get-SlotLabel '')" 'Ears + tail|Other accessory'
     Save-PartChoices @([pscustomobject]@{ avatar = 'a'; path = 'b'; use = $true; slots = 'ears'; mode = 'replace' })

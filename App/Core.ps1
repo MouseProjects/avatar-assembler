@@ -719,6 +719,7 @@ function Get-SlotLabel([string]$slots) {
 # The add-ons to offer: ears, tails and so on in the avatar folder, and every package in the extra folders and files.
 # Shaders, textures and outfits are left to their own places. A zip and the package extracted from it are listed once.
 function Get-PartCandidates([string]$assets, [string[]]$extraPaths) {
+    $script:marshmallowSkipped = $false   # the window says so when it happens
     $main = if ($assets -and (Test-Path -LiteralPath $assets)) { (Resolve-Path -LiteralPath $assets).ProviderPath.TrimEnd('\', '/') } else { '' }
     $sources = @(foreach ($p in $extraPaths) { if ($p -and (Test-Path -LiteralPath $p)) { @{ Path = (Resolve-Path -LiteralPath $p).ProviderPath.TrimEnd('\', '/'); Extra = $true } } })
     if ($main) { $sources += @{ Path = $main; Extra = $false } }
@@ -730,7 +731,7 @@ function Get-PartCandidates([string]$assets, [string[]]$extraPaths) {
         foreach ($f in ($files | Sort-Object FullName)) {
             $rel = if ($single) { $f.Name } else { $f.FullName.Substring($src.Path.Length + 1) }
             # Marshmallow PB (chest physics) is a tool with its own setup, not a part to put on the avatar.
-            if ($f.FullName -match 'marshmallow|marshmello|mashumaro|ましゅまろ|マシュマロ') { continue }
+            if ($f.FullName -match 'marshmallow|marshmello|mashumaro|ましゅまろ|マシュマロ') { $script:marshmallowSkipped = $true; continue }
             $slots = Get-PartSlots $f.BaseName
             if ($f.BaseName -match '(?<![a-z])(psd|textures?|materials?|matpack|shaders?|poiyomi|liltoon)(?![a-z])|テクスチャ|マテリアル') { continue }
             # In the avatar folder only recognised parts are offered; its outfits keep going to the outfit list.
