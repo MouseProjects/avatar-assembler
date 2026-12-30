@@ -661,7 +661,7 @@ function Show-Settings {
     $c.Controls.Add($vv)
 
     # Marshmallow PB: where the person's own copy is.
-    $c = New-Card $f 'Marshmallow PB (chest physics)' 20 1160 680 116
+    $c = New-Card $f 'Marshmallow PB (chest physics)' 20 1320 680 116
     $mBox = New-Box $c ([string]$settings.marshmallowPath) 16 46 432; $mBox.ReadOnly = $true
     $mFile = New-Btn $c 'File…' 456 44 100
     $mFolder = New-Btn $c 'Folder…' 564 44 100
