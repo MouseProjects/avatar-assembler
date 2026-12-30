@@ -42,7 +42,7 @@ namespace Miffin.AvatarAssembler
         {
             public int id;
             public string name, input;
-            public bool prop, hasNormals, hasColors, hasWeights;
+            public bool prop, hasNormals, hasColors, hasWeights, hasPaint;
             public int vertexCount;
             public List<UvChannel> uvChannels = new List<UvChannel>();
             public List<int> subMeshIndexCounts = new List<int>();
@@ -77,6 +77,12 @@ namespace Miffin.AvatarAssembler
             public List<ResultMesh> meshes = new List<ResultMesh>();
         }
 
+        /// <summary>
+        /// Body shapes that clothes set only when the avatar is built (Modular Avatar), such as smaller feet in shoes.
+        /// Filled in by the Modular Avatar part of this package, which this assembly can't see.
+        /// </summary>
+        public static Func<GameObject, IEnumerable<(SkinnedMeshRenderer renderer, string shape, float value)>> WornShapes;
+
         // ------------------------------------------------------------ the step
 
         public void Process(AssembleContext ctx)
@@ -102,8 +108,11 @@ namespace Miffin.AvatarAssembler
                 var headName = BoneName(ctx.root, HumanBodyBones.Head);
                 var leftFoot = BoneName(ctx.root, HumanBodyBones.LeftFoot);
                 var rightFoot = BoneName(ctx.root, HumanBodyBones.RightFoot);
+                var worn = WornShapes?.Invoke(ctx.root).ToList() ?? new List<(SkinnedMeshRenderer renderer, string shape, float value)>();
+                if (worn.Count > 0)
+                    Debug.Log("[Mouseembler] Blender step: body shapes set by clothes: " + string.Join(", ", worn.Select(x => $"{x.renderer.name}/{x.shape}={x.value:0}")));
                 for (var i = 0; i < usable.Count; i++)
-                    job.meshes.Add(Write(usable[i], i, PropRules.IsProp(usable[i], ctx), handNames, headName, leftFoot, rightFoot, temp));
+                    job.meshes.Add(Write(usable[i], i, PropRules.IsProp(usable[i], ctx), handNames, headName, leftFoot, rightFoot, worn, temp));
                 File.WriteAllText(Path.Combine(temp, "job.json"), JsonUtility.ToJson(job), new UTF8Encoding(false));
                 // The project can be on a network drive; Blender reads its script from the local copy.
                 File.Copy(Path.GetFullPath(Script), Path.Combine(temp, "optimize_avatar.py"));
@@ -201,7 +210,8 @@ namespace Miffin.AvatarAssembler
 
         // ------------------------------------------------------------ mesh files (same order as read_surface / write_surface in the script)
 
-        private static JobMesh Write(Renderer r, int id, bool prop, HashSet<string> handNames, string headName, string leftFoot, string rightFoot, string folder)
+        private static JobMesh Write(Renderer r, int id, bool prop, HashSet<string> handNames, string headName, string leftFoot, string rightFoot,
+            List<(SkinnedMeshRenderer renderer, string shape, float value)> worn, string folder)
         {
             var mesh = MeshOf(r);
             var n = mesh.vertexCount;
@@ -209,7 +219,7 @@ namespace Miffin.AvatarAssembler
             using (var w = new BinaryWriter(File.Create(Path.Combine(folder, info.input))))
             {
                 Put(w, mesh.vertices);
-                Put(w, WorldPositions(r, mesh));
+                Put(w, WorldPositions(r, mesh, worn));
                 var normals = mesh.normals;
                 info.hasNormals = normals.Length == n;
                 if (info.hasNormals) Put(w, normals);
@@ -265,8 +275,37 @@ namespace Miffin.AvatarAssembler
                     Put(w, moved.Select(i => dv[i]));
                     Put(w, moved.Select(i => dn[i]));
                 }
+                // The colour of every triangle of the face, so a mouth drawn as a thin dark strip can be told from skin.
+                info.hasPaint = info.faceBones.Count > 0 && mesh.blendShapeCount >= 8;
+                if (info.hasPaint) WritePaint(w, r, mesh);
             }
             return info;
+        }
+
+        private static void WritePaint(BinaryWriter w, Renderer r, Mesh mesh)
+        {
+            var uv = mesh.uv;
+            var materials = r.sharedMaterials;
+            for (var s = 0; s < mesh.subMeshCount; s++)
+            {
+                var tris = mesh.GetIndices(s);
+                var material = materials.Length > 0 ? materials[Math.Min(s, materials.Length - 1)] : null;
+                var texture = material != null && uv.Length == mesh.vertexCount ? TextureAtlaser.ReadMainTexture(material) : null;
+                var px = texture != null ? texture.GetPixels32() : null;
+                for (var i = 0; i + 2 < tris.Length; i += 3)
+                {
+                    var c = new Color32(255, 255, 255, 255);
+                    if (px != null)
+                    {
+                        var p = (uv[tris[i]] + uv[tris[i + 1]] + uv[tris[i + 2]]) / 3f;
+                        var x = Mathf.Min(texture.width - 1, (int)(Mathf.Repeat(p.x, 1f) * texture.width));
+                        var y = Mathf.Min(texture.height - 1, (int)(Mathf.Repeat(p.y, 1f) * texture.height));
+                        c = px[y * texture.width + x];
+                    }
+                    w.Write(c.r); w.Write(c.g); w.Write(c.b); w.Write(c.a);
+                }
+                if (texture != null) UnityEngine.Object.DestroyImmediate(texture);
+            }
         }
 
         private static Mesh Read(Mesh source, JobMesh info, ResultMesh result, string folder, string rankName)
@@ -337,12 +376,22 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>Where each vertex is on the assembled avatar: tells which meshes touch, for example at the neck.</summary>
-        private static Vector3[] WorldPositions(Renderer r, Mesh mesh)
+        private static Vector3[] WorldPositions(Renderer r, Mesh mesh, List<(SkinnedMeshRenderer renderer, string shape, float value)> worn)
         {
             if (r is SkinnedMeshRenderer smr && mesh.boneWeights.Length > 0)
             {
+                var before = new List<(int shape, float value)>();
+                foreach (var (_, shape, value) in worn.Where(x => x.renderer == smr))
+                {
+                    var i = mesh.GetBlendShapeIndex(shape);
+                    if (i < 0) continue;
+                    before.Add((i, smr.GetBlendShapeWeight(i)));
+                    smr.SetBlendShapeWeight(i, value);
+                }
                 var baked = new Mesh();
                 smr.BakeMesh(baked, true);
+                before.Reverse();
+                foreach (var (shape, value) in before) smr.SetBlendShapeWeight(shape, value);
                 var v = baked.vertices;
                 UnityEngine.Object.DestroyImmediate(baked);
                 var place = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one);

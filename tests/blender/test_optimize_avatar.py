@@ -121,9 +121,11 @@ def run(meshes, target, foot=()):
                 f.write(s.tris[s.material == m].astype("<i4").tobytes())
             for index, d, n in s.shapes:
                 f.write(np.array([len(index)], "<i4").tobytes() + index.tobytes() + d.tobytes() + n.tobytes())
+            if hasattr(s, "paint"):
+                f.write((s.paint * 255).astype("u1").tobytes())
         job["meshes"].append({"id": i, "name": name, "prop": prop, "input": f"in_{i}.bin", "vertexCount": len(s.pos),
                               "hasNormals": True, "hasColors": True, "hasWeights": True, "uvChannels": [{"size": 2}],
-                              "subMeshIndexCounts": counts, "detailBones": [], "leftFoot": list(foot), "shapeFrames": [{} for _ in s.shapes]})
+                              "subMeshIndexCounts": counts, "detailBones": [], "hasPaint": hasattr(s, "paint"), "leftFoot": list(foot), "shapeFrames": [{"shape": n} for n in getattr(s, "names", [""] * len(s.shapes))]})
     with open(os.path.join(folder, "job.json"), "w") as f:
         json.dump(job, f)
     oa.main(os.path.join(folder, "job.json"))
@@ -261,7 +263,7 @@ def test_untouched():
     for name, s, _ in avatar() + fussy_clothes() + double_sided_face():
         info = {"name": name, "prop": False, "detailBones": [], "uvChannels": [{"size": 2}]}
         w = oa.prepare(info, s)
-        oa.build(w, oa.importance_of(w, []))
+        oa.build(w, oa.importance_of(w, [], 1.6))
         w.object.data.calc_loop_triangles()
         bad, gap, why = oa.check(w, w.object, 1.6, 1.0)
         assert not bad.any(), f"{name}: {bad.sum()} points fail before any reduction: {why}"
@@ -283,6 +285,142 @@ def test_face(share):
     assert (facing > 0).any() and (facing < 0).any(), "a side of the lashes is gone"
 
 
+def test_mouth_line(share):
+    """A mouth drawn as a half-millimetre row of dark triangles, with a texture seam between it and the pink inside of
+    the mouth, long slivers behind it, a nose mark that lies on the skin as a piece of its own, and eyes full of thin
+    lines: the mouth and the nose are still there, also when the mouth opens."""
+    ys = np.sort(np.r_[np.linspace(0, 1, 90), 0.35, 0.3555])          # that row is 0.0005 m high
+    v_of = np.linspace(0, 1, len(ys))
+
+    def shape(u, v):
+        x, z = 0.12 * (u - 0.5), 0.09 * np.interp(v, v_of, ys)
+        eye = (z > 0.06) & (z < 0.075) & (np.abs(x) > 0.012)
+        return np.c_[x, -0.1 + 0.4 * (u - 0.5) ** 2 - eye * 0.001 * np.sin(900 * x), 1.4 + z + 3 * x ** 2]
+
+    face = grid(shape, 90, len(ys) - 1, False)
+
+    def opens(k):
+        def f(pos):
+            z = pos[:, 2] - 1.4 - 3 * pos[:, 0] ** 2
+            i = np.flatnonzero((np.abs(pos[:, 0]) < 0.0135) & (z > 0.012) & (z < 0.0335))
+            d = np.zeros((len(i), 3))
+            d[:, 2] = -0.0012 * (k + 1) * np.cos(pos[i, 0] / 0.0135 * np.pi / 2) * (z[i] - 0.012) / 0.02
+            return i, d, d * 0
+        return f
+
+    slivers = []
+    for k in range(15):
+        z = 1.413 + 0.0008 * k
+        pos = np.array([[-0.0134, -0.09, z], [0.0134, -0.09, z + 0.008], [0.0134, -0.09, z + 0.0084], [-0.0134, -0.09, z + 0.0004]], "f4")
+        slivers.append((pos, np.tile(np.array([0, -1, 0], "f4"), (4, 1)), np.array([[5, k], [6, k], [6, k + .5], [5, k + .5]], "f4"), np.array([[0, 1, 2], [0, 2, 3]], "i4")))
+    # The whole sheet twice: the part below the line uses the second copy, with its own place in the texture.
+    lower = (face[0], face[1], face[2] + np.array([2, 0], "f4"), face[3])
+    s = surface([face, lower, *slivers], two_bones(1, 2, 1.0), [opens(k) for k in range(8)])
+    count, sheet = len(face[0]), len(face[3])
+    s.names = [f"vrc.v_{n}" for n in ("aa", "e", "ih", "oh", "ou", "ch", "dd", "kk")]
+    uv = lambda m: m.uvs[0][m.tris][:, :, :2]
+    at = uv(s)[:sheet].mean(axis=1)
+    x, z = 0.12 * (at[:, 0] - 0.5), 0.09 * np.interp(at[:, 1], v_of, ys)
+    line = (z > 0.0315) & (z < 0.031995) & (np.abs(x) < 0.0135)
+    nose = (np.abs(x) < 0.0015) & (np.abs(z - 0.052) < 0.0012)
+    s.paint = np.tile(np.array([1, 0.85, 0.8, 1], "f4"), (sheet, 1))
+    s.paint[(z > 0.027) & (z < 0.0315) & (np.abs(x) < 0.0135)] = [0.8, 0.4, 0.4, 1]
+    s.paint[(z > 0.06) & (z < 0.075) & (np.abs(x) > 0.012) & (np.floor(at[:, 1] * (len(ys) - 1)) % 2 == 0)] = [0.2, 0.2, 0.5, 1]
+    s.paint[line | nose] = [0.3, 0.1, 0.1, 1]
+    # The nose mark has its own copy of its points, a hair in front of the skin.
+    mark = s.tris[:sheet][nose].copy()
+    s.paint[nose] = [1, 0.85, 0.8, 1]
+    below = z < 0.0315
+    tris = s.tris[:sheet].copy()
+    tris[below] += count
+    s.tris = np.concatenate([tris, mark + len(s.pos), s.tris[2 * sheet:]])
+    s.paint = np.concatenate([s.paint, np.tile([0.3, 0.1, 0.1, 1], (len(mark), 1)), np.tile([[0.9, 0.2, 0.5, 1], [0.3, 0.1, 0.4, 1]], (15, 1))[np.repeat(np.arange(15), 2)]]).astype("f4")
+    s.material = np.zeros(len(s.tris), "i8")
+    double = lambda a: np.concatenate([a, a])
+    s.pos, s.normal, s.color, s.bone_index, s.bone_weight, s.uvs = double(s.pos), double(s.normal), double(s.color), double(s.bone_index), double(s.bone_weight), [double(u) for u in s.uvs]
+    s.pos[len(s.world):, 1] -= 0.0002
+    s.uvs[0][len(s.world):, 1] += 3
+    s.world = s.pos.copy()
+    line = np.r_[line, np.zeros(len(s.tris) - sheet, bool)]
+    nose = np.zeros(len(s.tris), bool)
+    nose[sheet:sheet + len(mark)] = True
+
+    coat = grid(around(lambda u, v: 0.2 + 0.02 * np.sin(12 * np.pi * u), lambda v: v), 160, 100, True)
+    meshes = [("Face", s, False), ("Coat", surface([coat], two_bones(0, 1, 0.5)), False)]
+    o = run(meshes, int(sum(len(m.tris) for _, m, _ in meshes) * share))[1][0]
+
+    def posed(m, k):
+        p = m.pos.astype("f8")
+        if k is not None:
+            p[m.shapes[k][0]] += m.shapes[k][1]
+        return p
+
+    def area(p, t):
+        return np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1).sum() / 2
+
+    # The texture is what shows: a triangle is dark where its texture coordinates lie in the drawn line.
+    for name, mask in (("mouth line", line), ("nose mark", nose)):
+        low, high = uv(s)[mask].min(axis=(0, 1)) - 1e-4, uv(s)[mask].max(axis=(0, 1)) + 1e-4
+        inside = ((uv(o) >= low) & (uv(o) <= high)).all(axis=(1, 2))
+        for k in (None, 7):
+            p, q = posed(s, k), posed(o, k)
+            left = area(q, o.tris[inside]) / area(p, s.tris[mask])
+            width = np.ptp(q[o.tris[inside]].reshape(-1, 3)[:, 0]) / np.ptp(p[s.tris[mask]].reshape(-1, 3)[:, 0])
+            tree = BVHTree.FromPolygons(p.tolist(), s.tris[mask].tolist())
+            off = max(tree.find_nearest(Vector(c))[3] for c in q[o.tris[inside]].mean(axis=1).tolist())
+            print(f"face at {share:.0%} ({len(s.tris):,} -> {len(o.tris):,}): {name}{' open' if k else ''} {left:.0%} left, {width:.0%} wide, {inside.sum()} of {mask.sum()} triangles, off by {off * 1000:.2f} mm")
+            assert 0.85 < left < 1.15 and width > 0.97 and off < 0.0003, name
+
+
+def test_blink(share):
+    """Two eyelids, both rolled inward, that meet along a curve when the eye closes: both keep enough points along it to stay
+    together. (A real face at a low rank showed the white of the eye there; this clean one never does.)"""
+    curve = lambda x: 1.45 + 0.006 * np.cos(x / 0.015 * np.pi / 2)
+    # From the skin to the rim and then back into the head.
+    lid = lambda up: lambda u, v: np.c_[0.03 * (u - 0.5), np.where(v < 0.7, -0.1 + 0.4 * (0.03 * (u - 0.5)) ** 2, -0.1 + 0.02 * (v - 0.7)),
+                                        curve(0.03 * (u - 0.5)) - 0.012 * (1 - up) + (0.03 if up else -0.03) * np.maximum(0, 0.7 - v)]
+    outward = lambda g: (g[0], -g[1], g[2], g[3][:, ::-1]) if g[1][:, 1].sum() > 0 else g
+    s = surface([outward(grid(lid(1), 60, 60, False)), outward(grid(lid(0), 43, 50, False))], two_bones(1, 2, 1.0), [
+        lambda pos, k=k: (np.arange(61 * 61), np.c_[np.zeros((61 * 61, 2)), -0.012 * np.clip(1 - (pos[:61 * 61, 2] - curve(pos[:61 * 61, 0])) / 0.018, 0, 1)] * (1 if k == 0 else 0.1), np.zeros((61 * 61, 3))) for k in range(8)])
+    s.names = ["vrc.blink"] + [f"other_{k}" for k in range(7)]
+    coat = grid(around(lambda u, v: 0.2 + 0.02 * np.sin(12 * np.pi * u), lambda v: v), 160, 100, True)
+    meshes = [("Eyes", s, False), ("Coat", surface([coat], two_bones(0, 1, 0.5)), False)]
+    o = run(meshes, int(sum(len(m.tris) for _, m, _ in meshes) * share))[1][0]
+    pos = o.pos.astype("f8")
+    pos[o.shapes[0][0]] += o.shapes[0][1]
+    tree = BVHTree.FromPolygons(pos.tolist(), o.tris.tolist())
+    # Straight ahead through the line where the lids meet: skin must be there, not the eye behind it.
+    x = np.linspace(-0.0145, 0.0145, 200)
+    shows = [tree.ray_cast(Vector((a, -0.2, b)), Vector((0, 1, 0)))[0] is None for d in (-0.0001, 0.0001) for a, b in zip(x, curve(x) - 0.012 + d)]
+    print(f"blink at {share:.0%} ({len(s.tris):,} -> {len(o.tris):,}): the eye shows through at {np.mean(shows):.1%} of the closed lids")
+    # Both rims keep points at a steady distance, so that neither can cut a corner the other one follows.
+    for name, rim in (("upper", curve(x)), ("lower", curve(x) - 0.012)):
+        on = o.pos[(np.abs(o.pos[:, 2] - np.interp(o.pos[:, 0], x, rim)) < 2e-4) & (np.abs(o.pos[:, 1] + 0.1) < 2e-4)]
+        apart = max(np.abs(on[:, 0] - a).min() for a in x) * 2 if len(on) else 1
+        print(f"  {name} lid: {len(on)} points along the rim, at most {apart * 1000:.1f} mm apart")
+        assert apart < 0.0055, name
+    assert np.mean(shows) < 0.01
+
+
+def test_ribbing():
+    """A cardigan with hundreds of two-triangle ribs: they stay, and don't keep the rest of it from being reduced."""
+    wave = lambda u, v: 0.15 + 0.012 * np.sin(14 * np.pi * u) * np.sin(3 * np.pi * v)
+    parts = [grid(around(wave, lambda v: 0.6 + 0.6 * v), 130, 60, True)]
+    for row in range(4):
+        for k in range(100):
+            u0, z0 = k / 100, 0.602 + 0.15 * row
+            rib = grid(lambda u, v: np.c_[(wave(u0 + u * 0.006, (z0 + v * 0.018 - 0.6) / 0.6) + 0.002) * np.cos(2 * np.pi * (u0 + u * 0.006)),
+                                          (wave(u0 + u * 0.006, (z0 + v * 0.018 - 0.6) / 0.6) + 0.002) * np.sin(2 * np.pi * (u0 + u * 0.006)), z0 + v * 0.018], 1, 1, False)
+            parts.append((rib[0], rib[1], rib[2] + np.array([2 + k, row], "f4"), rib[3]))
+    s = surface(parts, two_bones(0, 1, 0.9))
+    limit = int(len(s.tris) * 0.15)
+    result, (o,) = run([("Cardigan", s, False)], limit)
+    ribs = int((o.uvs[0][o.tris][:, :, 0] >= 2).all(axis=1).sum())
+    print(f"\nribbing: {len(s.tris):,} -> {len(o.tris):,} (limit {limit:,}), {ribs} of 800 rib triangles left, gap {result['meshes'][0]['worstGap']}")
+    assert len(o.tris) <= limit and ribs == 800
+    assert result["meshes"][0]["worstGap"] < 0.005
+
+
 def test_layers(share):
     """A foot in a stocking in a shoe with a lining, under 1 mm apart. The reduced shoe is dented by 2 mm on one side, as
     real ones are: the inner ones show then, and may not once the step that keeps them under it has run."""
@@ -292,6 +430,10 @@ def test_layers(share):
     lining = [a.copy() for a in low(0.0004)]
     lining[1], lining[3] = -lining[1], lining[3][:, ::-1]
     skin = surface([leg(0.0007)], two_bones(0, 1, 0.2))
+    # Clothes shrink the foot in the scene: the mesh itself has a thicker one, by a different amount at each height.
+    fat = lambda z: 0.004 + 0.003 * np.sin(40 * z)
+    outward = lambda p: np.c_[p[:, :2] / np.linalg.norm(p[:, :2], axis=1, keepdims=True), np.zeros(len(p))]
+    skin.pos += (outward(skin.pos) * fat(skin.pos[:, 2:]) * (skin.pos[:, 2:] < 0.25)).astype("f4")
     skin.pos[:, 0] += np.clip(skin.pos[:, 2] - 0.25, 0, None).astype("f4") * 3        # the knee is posed in the scene
     meshes = [("Skin", skin, False), ("Stocking", surface([leg(0)], two_bones(0, 1, 0.2)), False),
               ("Shoe", surface([low(0.0007), lining], two_bones(0, 0, 0)), False)]
@@ -328,6 +470,8 @@ def test_layers(share):
     elsewhere = reduced([], tuck)
     assert all(np.array_equal(a.pos, b.pos) for a, b in zip(off, elsewhere)), "layers away from the feet were moved"
     on = reduced([0], tuck)
+    for m in (off[0], on[0]):                        # back to the scene, where the shapes are on
+        m.pos = m.pos - outward(m.pos) * fat(m.pos[:, 2:]) * (m.pos[:, 2:] < 0.25)
     assert np.array_equal(on[2].pos, off[2].pos), "the shoe was moved"
     for name, i, j in (("stocking through shoe", 1, 2), ("skin through shoe", 0, 2), ("skin through stocking", 0, 1)):
         before, after = shows(off[i], off[j]), shows(on[i], on[j])
@@ -362,14 +506,18 @@ def test_mixed(share):
     """Meshes that can't go far beside ones that can: the limit is still met."""
     meshes = avatar() + fussy_clothes()
     limit = int(sum(len(s.tris) for _, s, _ in meshes) * share)
-    after = sum(len(o.tris) for o in run(meshes, limit)[1])
+    out = run(meshes, limit)[1]
+    after = sum(len(o.tris) for o in out)
     print(f"\nmixed at {share:.0%}: {after:,} (limit {limit:,})")
     assert after <= limit, after
+    bag = next(len(o.tris) / len(s.tris) for (_, s, prop), o in zip(meshes, out) if prop)
+    assert bag > oa.PROP_FLOOR * 0.95, f"the bag was cut to {bag:.0%}"
 
 
 TESTS = {
     "untouched": test_untouched, "70000": lambda: test(70000), "32000": lambda: test(32000), "14000": lambda: test(14000),
-    "face": lambda: (test_face(0.35), test_face(0.16)), "layers": lambda: (test_layers(0.2), test_layers(0.06)),
+    "face": lambda: (test_face(0.35), test_face(0.16)), "ribbing": test_ribbing, "blink": lambda: (test_blink(0.12), test_blink(0.03)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
+    "layers": lambda: (test_layers(0.2), test_layers(0.06)),
     "mixed": lambda: test_mixed(0.07),
     "fussy": lambda: (test_fussy(0.4), test_fussy(0.18)),
 }

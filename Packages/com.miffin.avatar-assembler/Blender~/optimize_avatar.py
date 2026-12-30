@@ -15,8 +15,10 @@ Why it doesn't tear meshes:
     slid onto its neighbour's texture or got a new open edge, that spot is kept as it was and the mesh is reduced
     again around it. A mesh that still fails keeps more triangles, and the others make up the difference.
 """
+import copy
 import json
 import os
+import re
 import sys
 import time
 
@@ -25,6 +27,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 IMPORTANCE = "mouseembler_importance"
 PROP_FLOOR = 0.2          # props go down to a fifth before the avatar and clothes lose anything
@@ -33,6 +36,11 @@ FAIR = 0.7                # no mesh is cut below this part of its fair share to 
 UNDER = 0.006             # of avatar height: a foot or stocking this close under a shoe counts as covered by it
 CLEAR = 0.0015            # and is kept at least this far under it
 PEAKS = 60                # points of a face kept in place because a blend shape moves them furthest
+FINE = 0.0012             # of avatar height: strips and specks of another colour thinner than this, such as a mouth line
+FINE_POINTS = 300         # are kept, up to this many points per face, the mouth first
+MOUTH_GAP = 0.001         # how far lips may be from where they were while the mouth is open
+LID_STEP = 0.0012         # one point per lid is held for every such step across a closing eye
+LINE_ERROR = 0.0001       # and their outline may move this much
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
 # Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
 WORST_GAP = 0.008         # how far any bit of the original may end up from the new surface
@@ -40,9 +48,12 @@ WORST_SLIDE = 0.002       # how far a texture's edge (stripes, eyes, trims) may 
 SPECK = 0.0015            # loose pieces smaller than this may go
 REPAIRS = 7               # tries per mesh, each keeping the spots that went wrong in the last one
 MOST_KEPT = 0.1           # of a mesh's points: with more trouble spots than this, the mesh needs a bigger share
-# When the limit can't be reached, in this order: drift allowed (times the normal), for every mesh or only the ones that
-# kept too much, and the part of its fair share no mesh is cut below. Holes stay forbidden throughout.
-ROUNDS = ((1.0, True, FAIR), (1.6, False, FAIR), (1.6, True, FAIR), (1.6, True, FAIR / 2), (2.5, False, FAIR / 2), (2.5, True, 0.0))
+SKIN_SLACK = 1.6          # the body's skin may never drift more than this many times the limit: necks and shoulders show it
+FACE_FAIR = 0.55          # like FAIR, for a face with held points, until the very last round
+HELD_COST = 2             # extra triangles a face gets per point held in place, so its eyes don't pay for its mouth
+# When the limit can't be reached, in this order: drift allowed (times the normal), for meshes that kept more than this
+# many times their fair share, and the part of its fair share no mesh is cut below. Holes stay forbidden throughout.
+ROUNDS = ((1.0, 0, FAIR), (1.6, 1.05, FAIR), (1.6, 0, FAIR), (1.6, 0, FAIR / 2), (2.5, 2, FAIR / 2), (2.5, 1.05, FAIR / 2), (2.5, 0, 0.0))
 
 
 def log(text):
@@ -85,6 +96,8 @@ def read_surface(info, folder):
     for _ in info["shapeFrames"]:
         count = int(r.take("<i4", 1)[0])
         s.shapes.append((r.take("<i4", count), r.take("<f4", count, 3), r.take("<f4", count, 3)))
+    # One colour per triangle, sampled from its texture. Only for faces.
+    s.paint = r.take("u1", len(s.tris), 4).astype("f4") / 255 if info.get("hasPaint") else None
     if r.at != len(r.data):
         raise ValueError(f"{info['name']}: mesh file has {len(r.data)} bytes, expected {r.at}")
     return s
@@ -219,14 +232,17 @@ def prepare(info, s):
     used, tri_used = np.unique(tri[good], return_inverse=True)
     w.tri = tri_used.reshape(-1, 3)
     w.corner = s.tris[good]              # the Unity vertex behind each triangle corner
+    w.good, w.lines = good, np.zeros(0, "i8")
     w.material = s.material[good]
+    w.paint = s.paint[good] if getattr(s, "paint", None) is not None else None
     w.chart = charts(w.corner, len(s.pos))
     w.locked = np.zeros(len(used), bool)
     w.open_edges = boundary_points(w.tri) if len(w.tri) else np.zeros((0, 2), "i8")
-    w.frozen = np.zeros(len(used), bool)
+    w.frozen, w.small = np.zeros(len(used), bool), np.zeros(len(used), bool)
     w.vertex = source_of[used]           # one Unity vertex behind each welded point
     w.pos = s.pos[w.vertex]
     w.world = s.world[w.vertex]
+    w.peaks, w.extra, w.skin = np.zeros(0, "i8"), 0.0, False
     if len(used) == 0:
         return w                         # only zero-size triangles: left as it is
     # UV islands: triangles joined by an edge the texture runs across.
@@ -240,18 +256,252 @@ def prepare(info, s):
     w.island_of_chart = np.zeros(w.chart.max() + 1, "i8")
     w.island_of_chart[w.chart] = w.island
     w.seams = seam_points(w.tri, spot)
-    w.trees = {}
+    w.trees, w.posed = {}, {}
     w.scale = float(np.ptp(w.world, axis=0).max()) / max(float(np.ptp(w.pos, axis=0).max()), 1e-9)
     return w
 
 
-def importance_of(w, detail_bones):
+# ---------------------------------------------------------------- lines drawn on a face
+
+VISEME = re.compile(r"(?:^|[^a-z])v[_.]?(aa|ih|ou|oh|e)$|^(あ|い|う|え|お)$|^jawOpen$", re.IGNORECASE)
+BLINK = re.compile(r"blink|wink|eye_?s?_?close|まばたき|ウィンク|ウインク", re.IGNORECASE)
+
+
+def face_share(w):
+    s = w.source
+    if s.bone_index is None or w.info.get("faceBones") is None:
+        return np.ones(len(s.pos))
+    return (np.isin(s.bone_index, w.info["faceBones"]) * s.bone_weight).sum(axis=1)
+
+
+def talking(w):
+    """The blend shapes that open the mouth."""
+    return [i for i, f in enumerate(w.info.get("shapeFrames", [])) if VISEME.search(f.get("shape", "")) and len(w.source.shapes[i][0])]
+
+
+def thin_pieces(w, height):
+    """Thin strips and specks that differ in colour from the skin around them: a mouth line, a nose mark, eyelashes.
+    Returns (thickness, triangles) of each."""
+    corner = w.world[w.tri].astype("f8")
+    center = corner.mean(axis=1)
+    n = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])
+    area = np.linalg.norm(n, axis=1) / 2
+    n /= np.maximum(2 * area[:, None], 1e-20)
+    here = np.flatnonzero((face_share(w)[w.vertex][w.tri] > 0.5).all(axis=1) & (w.paint[:, 3] > 0.3))
+    tree = KDTree(len(here))
+    for k, t in enumerate(here.tolist()):
+        tree.insert(center[t], k)
+    tree.balance()
+    different = np.zeros(len(w.tri), bool)
+    for t in here.tolist():
+        near = here[[k for _, k, _ in tree.find_range(center[t], 4 * FINE * height)]]
+        near = near[n[near] @ n[t] > 0.3]            # not the inside of the mouth behind the lips
+        around = (w.paint[near, :3] * area[near, None]).sum(axis=0) / max(area[near].sum(), 1e-20)
+        different[t] = np.abs(w.paint[t, :3] - around).max() > 0.12
+    # Joined across edges, and only where the colour goes on: a mouth line touches the pink inside of the mouth.
+    piece = np.arange(len(w.tri))
+
+    def root(t):
+        while piece[t] != t:
+            piece[t] = piece[piece[t]]
+            t = piece[t]
+        return t
+
+    edges = {}
+    for t in np.flatnonzero(different).tolist():
+        p = w.tri[t].tolist()
+        for i in range(3):
+            edges.setdefault((min(p[i], p[i - 1]), max(p[i], p[i - 1])), []).append(t)
+    for sharing in edges.values():
+        for other in sharing[1:]:
+            if np.abs(w.paint[sharing[0], :3] - w.paint[other, :3]).max() < 0.1:
+                piece[root(other)] = root(sharing[0])
+    groups = {}
+    for t in np.flatnonzero(different).tolist():
+        groups.setdefault(root(t), []).append(t)
+    found = []
+    for tris in groups.values():
+        points = np.unique(w.tri[tris])
+        length = float(np.linalg.norm(np.ptp(w.world[points], axis=0)))
+        if length > FINE * height / 2 and area[tris].sum() / length < FINE * height:
+            found.append((float(area[tris].sum()) / length, length, tris))
+    return found
+
+
+def straighten(tris, poses, limit, faces, around, fixed):
+    """Takes points out of one thin piece, along its own outline, as long as neither the outline nor any mouth shape
+    moves by more than the limit. Left to Blender it would lose its thickness instead: that moves the surface less."""
+    tris = [t for t in tris if t in faces]           # a neighbouring piece may have used some up
+    sides = {}
+    for t in tris:
+        p = faces[t][0]
+        for i in range(3):
+            sides.setdefault(frozenset((p[i], p[i - 1])), []).append(t)
+    gone = {e: [] for e, t in sides.items() if len(t) == 1}       # the outline, and the points already taken out of it
+    points = {p for t in tris for p in faces[t][0]}
+
+    def off_line(hidden, a, b):
+        d = poses[:, b] - poses[:, a]
+        q = poses[:, hidden] - poses[:, a][:, None]
+        t = np.clip(np.einsum("sij,sj->si", q, d) / np.maximum(np.einsum("sj,sj->s", d, d), 1e-20)[:, None], 0, 1)
+        return float(np.linalg.norm(q - t[..., None] * d[:, None], axis=2).max())
+
+    def fits(v, u):
+        """What the triangles around v become when v moves onto u, or None when that would fold or tear something."""
+        ring = [t for t in around[v] if t in faces]
+        shared = [t for t in ring if u in faces[t][0]]
+        linked = lambda x: {p for t in around[x] if t in faces for p in faces[t][0]} - {x}
+        if len(shared) != 2 or len(linked(u) & linked(v)) != 2:
+            return None
+        # Along a texture seam each side has its own Unity vertices; the triangles on either side say which goes where.
+        to = {}
+        for t in shared:
+            p, c = faces[t]
+            if to.setdefault(c[p.index(v)], c[p.index(u)]) != c[p.index(u)]:
+                return None
+        if any(faces[t][1][faces[t][0].index(v)] not in to for t in ring):
+            return None                              # a seam crosses the way
+        new = {}
+        for t in ring:
+            if t in shared:
+                continue
+            p, c = faces[t]
+            k = p.index(v)
+            q = p[:k] + (u,) + p[k + 1:]
+            for pose in poses[:: max(1, len(poses) // 4)]:
+                before = np.cross(pose[p[1]] - pose[p[0]], pose[p[2]] - pose[p[0]])
+                after = np.cross(pose[q[1]] - pose[q[0]], pose[q[2]] - pose[q[0]])
+                if before @ after <= 0.5 * np.linalg.norm(before) * np.linalg.norm(after):
+                    return None
+            new[t] = (q, c[:k] + (to[c[k]],) + c[k + 1:])
+        return shared, new
+
+    while True:
+        beside = {}
+        for e in gone:
+            for p in e:
+                beside.setdefault(p, []).append(next(iter(e - {p})))
+        options = []
+        for v in points - fixed:
+            ends = beside.get(v)
+            if ends is None:                         # not on the outline: onto its nearest neighbour
+                near = {p for t in around[v] if t in faces for p in faces[t][0]} - {v}
+                if near:
+                    u = min(near, key=lambda p: float(np.linalg.norm(poses[0, p] - poses[0, v])))
+                    options.append((0.5 * float(np.linalg.norm(poses[:, u] - poses[:, v], axis=1).max()), v, u, None))
+            elif len(ends) == 2 and ends[0] != ends[1]:
+                hidden = [v] + gone[frozenset((v, ends[0]))] + gone[frozenset((v, ends[1]))]
+                error = off_line(hidden, *ends)
+                for u in ends:
+                    options.append((error, v, u, (ends, hidden)))
+        touched = set()
+        for error, v, u, line in sorted(options, key=lambda o: o[:3]):
+            if error > limit:
+                break
+            if v in touched or u in touched or line and (line[0][0] in touched or line[0][1] in touched):
+                continue
+            if line and frozenset(line[0]) in gone:
+                continue                             # the last triangle of a tip
+            change = fits(v, u)
+            if change is None:
+                continue
+            touched |= {v, u} | {p for t in around[v] if t in faces for p in faces[t][0]}
+            for t in change[0]:
+                del faces[t]
+            faces.update(change[1])
+            around[u] = [t for t in set(around[u]) | set(change[1]) if t in faces]
+            around[v] = []
+            points.discard(v)
+            if line:
+                (a, b), hidden = line
+                del gone[frozenset((v, a))], gone[frozenset((v, b))]
+                gone[frozenset((a, b))] = hidden
+        if not touched:
+            return points
+
+
+def keep_lines(w, height):
+    """Straightens the thin lines of a face and marks their points to stay. Returns the mesh to go on with."""
+    w.lines = np.zeros(0, "i8")
+    # Only the mesh that talks or blinks: hair hangs on the head too, but its colours are no marks.
+    face = any(VISEME.search(f.get("shape", "")) or BLINK.search(f.get("shape", "")) for f in w.info.get("shapeFrames", []))
+    if w.paint is None or not face or len(w.tri) == 0:
+        return w
+    s = w.source
+    pieces = thin_pieces(w, height)
+    if not pieces:
+        return w
+    poses, moves = [w.pos.astype("f8")], np.zeros(len(w.pos), bool)
+    for i in talking(w)[:16]:
+        index, dpos, _ = s.shapes[i]
+        d = np.zeros((len(s.pos), 3))
+        d[index] = dpos
+        poses.append(w.pos + d[w.vertex])
+        moves |= np.linalg.norm(d[w.vertex], axis=1) > 1e-3 * float(np.ptp(w.pos, axis=0).max())
+    poses = np.stack(poses)
+
+    mouth = [moves[np.unique(w.tri[tris])].mean() > 0.5 for _, _, tris in pieces]
+    line = max((len(p[2]) for p, m in zip(pieces, mouth) if m), default=0)
+
+    centers = [w.world[np.unique(w.tri[tris])] for _, _, tris in pieces]
+    lips = [c for c, m, p in zip(centers, mouth, pieces) if m and len(p[2]) >= line * 0.2]
+    lips = segments_tree(np.concatenate(lips).tolist()) if lips else None
+
+    def order(k):
+        """The mouth line first, then small marks (the nose), then the rest: bits inside the mouth, eyes and brows."""
+        thickness, length, tris = pieces[k]
+        if mouth[k]:
+            return 0 if len(tris) >= line * 0.2 else 2, -len(tris)
+        if length < 5 * FINE * height:               # the nose before the many slivers around the eyes
+            return 1, lips.find(centers[k].mean(axis=0).tolist())[2] if lips else thickness
+        return 2, thickness
+
+    faces = {t: (tuple(p), tuple(c)) for t, (p, c) in enumerate(zip(w.tri.tolist(), w.corner.tolist()))}
+    around = [[] for _ in range(len(w.pos))]
+    for t, (p, _) in faces.items():
+        for x in p:
+            around[x].append(t)
+    kept, held = set(), [0, 0, 0]
+    spots = segments_tree(w.pos.tolist())
+    for k in sorted(range(len(pieces)), key=order):
+        kind = order(k)[0]
+        points = straighten(pieces[k][2], poses, LINE_ERROR * height / w.scale, faces, around, kept)
+        if kind == 0:
+            # The skin right beside the line too: it would cut across the corners of the open mouth.
+            points = points | {p for v in points for t in around[v] if t in faces for p in faces[t][0]}
+        if kind == 1:
+            # A mark can lie on the skin as a piece of its own. The skin right around it stays too, or it would cover it.
+            near = {i for p in points for _, i, _ in spots.find_range(w.pos[p].tolist(), SPECK * height / w.scale)}
+            points = points | {i for i in near if any(t in faces for t in around[i])}
+        if len(kept | points) <= FINE_POINTS:
+            held[kind] += len(points - kept)
+            kept |= points
+    log(f"{w.info['name']}: thin lines on the face kept with {held[0]} points at the mouth, {held[1]} for small marks, {held[2]} elsewhere")
+    if not kept:
+        return w
+    # Back to Unity's own vertices, and through the normal preparation once more.
+    left = sorted(faces)
+    unity = {c for t in left for p, c in zip(*faces[t]) if p in kept}
+    slim = copy.copy(s)
+    whole = np.flatnonzero(w.good)[left]
+    slim.tris = np.array([faces[t][1] for t in left], s.tris.dtype)
+    slim.material, slim.paint = s.material[whole], s.paint[whole]
+    n = prepare(w.info, slim)
+    n.triangles = w.triangles
+    flag = np.zeros(len(s.pos), bool)
+    flag[list(unity)] = True
+    n.lines = np.unique(n.tri[flag[n.corner]])
+    return n
+
+
+def importance_of(w, detail_bones, height):
     """1 where cuts show most: hands, and skin that moves with blend shapes (mouth, eyes)."""
     s, n = w.source, len(w.source.pos)
     value = np.zeros(n, "f4")
     w.peaks = np.zeros(0, "i8")
     if s.bone_index is not None and len(detail_bones):
         value = np.maximum(value, (np.isin(s.bone_index, detail_bones) * s.bone_weight).sum(axis=1))
+        w.skin = bool((value > 0.5).any())           # the mesh with the hands is the body (or gloves, which are as close)
     if len(s.shapes) >= 8:
         # Only on the head: many bodies have dozens of shapes that thin them under clothes, which nobody looks at.
         face = 1.0
@@ -263,11 +513,57 @@ def importance_of(w, detail_bones):
         for index, dpos, _ in s.shapes:
             moved[index[np.linalg.norm(dpos, axis=1) > limit]] += 1
         value = np.maximum(value, np.clip(moved / 6.0, 0, 1) * face)
-        w.peaks = peaks_of(w, limit, np.broadcast_to(face, n))
+        face = np.broadcast_to(face, n)
+        w.peaks = np.unique(np.r_[peaks_of(w, limit, face), lids_of(w, face, height), w.lines])
     value = value[w.vertex]
     w.bonus = 1.0 + 1.5 * float(value[w.tri].mean())       # a face or a hand gets a bigger share of the limit than a sleeve
     value[w.seams] = 1.0     # edges of trims, eyes and other textures: they show when they move
     return value
+
+
+def lids_of(w, face, height):
+    """Points along the two edges that meet when the eyes close: the lowest of what comes down (lashes, often a piece of
+    their own in front of the skin) and the highest of the skin below. Without them the white of the eye shows."""
+    s, shapes = w.source, []
+    unit = w.scale / height
+    on_face = face[w.vertex] > 0.5
+    for i, frame in enumerate(w.info.get("shapeFrames", [])):
+        index, dpos, _ = s.shapes[i]
+        if len(index) and BLINK.search(frame.get("shape", "")):
+            d = np.zeros((len(s.pos), 3), "f8")
+            d[index] = dpos
+            d = d[w.vertex] * on_face[:, None]
+            far = np.linalg.norm(d, axis=1) * unit
+            if far.max() > 0.002:
+                shapes.append((d, far, far > 0.3 * far.max()))
+    held, seen = [], np.zeros(len(w.pos), bool)
+    normal = s.normal[w.vertex] if s.normal is not None else None
+    for d, far, moves in sorted(shapes, key=lambda x: -int(x[2].sum())):
+        if normal is None or seen[moves].mean() > 0.5:
+            continue                                 # the same eyes again, such as a wink after a blink
+        seen |= moves
+        down = d[moves].sum(axis=0)
+        down /= max(np.linalg.norm(down), 1e-12)
+        front = normal[moves].sum(axis=0)
+        front -= down * (front @ down)
+        front /= max(np.linalg.norm(front), 1e-12)
+        side = np.cross(down, front)
+        closed = (w.pos + d) * unit
+        column, low, near = np.floor(closed @ side / LID_STEP), closed @ down, closed @ front
+        still = on_face & (far < 0.1 * far.max())
+        for c in np.unique(column[moves]).tolist():
+            here = np.abs(column - c) < 0.5
+            lid = np.flatnonzero(here & moves)
+            edge = int(lid[(low + 0.5 * near)[lid].argmax()])            # low, and in front where it rolls inward
+            held.append(edge)
+            skin = np.flatnonzero(here & still & (low > low[edge] - 0.002) & (low < low[edge] + 0.004) & (np.abs(near - near[edge]) < 0.01))
+            if len(skin):
+                skin = skin[near[skin] > near[skin].max() - 0.0012]          # not the eye behind it
+                held.append(int(skin[(low - 0.5 * near)[skin].argmin()]))
+    held = np.unique(np.array(held, "i8"))
+    if len(held):
+        log(f"{w.info['name']}: {len(held)} points held where the eyelids meet")
+    return held
 
 
 def peaks_of(w, limit, face):
@@ -398,7 +694,7 @@ def discard(ob):
 
 def select_free(w):
     """Leaves everything within one edge of a locked or frozen point out of the reduction: such a point can't move."""
-    keep = (w.locked | w.frozen)[w.tri].any(axis=1)
+    keep = (w.locked | w.frozen | w.small)[w.tri].any(axis=1)
     fixed = np.zeros(len(w.pos), bool)
     fixed[w.tri[keep].ravel()] = True
     me = w.object.data
@@ -499,6 +795,43 @@ def distances(tree, points):
     return np.array([tree.find_nearest(Vector(p))[3] or 0.0 for p in points.tolist()])
 
 
+def check_mouth(w, ob, tri, island, unit, slack, bad):
+    """The same comparison with the mouth open: skin may not reach across a corner of it, and lips may not lag behind."""
+    limit = 1e-3 * float(np.ptp(w.pos, axis=0).max())
+    rest = get(ob.data.vertices, "co", len(ob.data.vertices), 3)
+    wrong = False
+    for i in talking(w)[:5]:
+        if i not in w.posed:
+            index, dpos, _ = w.source.shapes[i]
+            d = np.zeros((len(w.source.pos), 3), "f4")
+            d[index] = dpos
+            w.posed[i] = (w.pos + d[w.vertex], np.linalg.norm(d[w.vertex], axis=1) > limit, {})
+        old, moves, trees = w.posed[i]
+        now = get(ob.data.shape_keys.key_blocks[str(i)].data, "co", len(rest), 3)
+        moving = (np.linalg.norm(now - rest, axis=1) > limit)[tri].any(axis=1)
+        for k in np.unique(np.r_[island[moving], w.island[moves[w.tri].any(axis=1)]]).tolist():
+            old_faces = island_tree(w, k)[0]
+            mine = np.flatnonzero(island == k)
+            if len(mine) == 0:
+                continue                             # a speck that was allowed to go
+            if k not in trees:
+                trees[k] = tree_of(old, w.tri[old_faces])
+            t = mine[moving[mine]]
+            if len(t):
+                spots = np.concatenate([now[tri[t]].mean(axis=1), now[tri[t][:, :2]].mean(axis=1), now[tri[t][:, 1:]].mean(axis=1), now[tri[t][:, ::2]].mean(axis=1)])
+                for p in spots.tolist():
+                    _, _, face, gap = trees[k].find_nearest(Vector(p))
+                    if gap * unit > MOUTH_GAP * slack:
+                        bad[w.tri[old_faces[face]]] = wrong = True
+            points = np.unique(w.tri[old_faces])
+            points = points[moves[points]]
+            if len(points):
+                far = distances(tree_of(now, tri[mine]), old[points]) * unit > MOUTH_GAP * slack
+                bad[points[far]] = True
+                wrong |= bool(far.any())
+    return wrong
+
+
 def check(w, ob, height, slack):
     """Compares a reduced mesh with its original. Returns the original points where it went wrong, the largest gap
     (a share of the avatar's height) and what the trouble was."""
@@ -533,7 +866,7 @@ def check(w, ob, height, slack):
                 why["a piece vanished"] = why.get("a piece vanished", 0) + 1
             continue
         # Small pieces (buttons, bows) are held to their own size.
-        allowed = min(WORST_GAP * slack, max(SPECK, size * 0.12 * slack))
+        allowed = min(WORST_GAP * slack, max(SPECK, size * 0.12 * min(slack, 1.2)))
         new_tree = tree_of(pos, tri[new_faces])
         gap = distances(new_tree, w.pos[points]) * unit
         gap_middle = distances(new_tree, old_middle[old_faces]) * unit
@@ -552,6 +885,9 @@ def check(w, ob, height, slack):
             for p in middle[new_faces[slid]].tolist():
                 bad[w.tri[old_faces[old_tree.find_nearest(Vector(p))[2]]]] = True
             why["a texture edge slid"] = why.get("a texture edge slid", 0) + 1
+
+    if me.shape_keys and talking(w) and check_mouth(w, ob, tri, island, unit, slack, bad):
+        why["the open mouth changed"] = 1
 
     # An open edge away from every original open edge is a hole. No slack here.
     edges = boundary_points(tri)
@@ -744,6 +1080,7 @@ def shares(works, target, floor_of):
         room = target - other
         # A mesh's share is the common level times its bonus, never more than all of it.
         rate = (lambda w: 1.0) if prop else (lambda w: w.bonus)
+        least = PROP_FLOOR if prop else 0.02          # also when there is no room left at all
         free, fixed = list(group), 0.0
         level = 1.0
         while free:
@@ -752,11 +1089,11 @@ def shares(works, target, floor_of):
             if not stuck:
                 break
             for w in stuck:
-                share[id(w)] = min(1.0, max(level * rate(w), floor_of(w)))
+                share[id(w)] = min(1.0, max(level * rate(w), floor_of(w), least))
                 fixed += w.triangles * share[id(w)]
                 free.remove(w)
         for w in free:
-            share[id(w)] = min(1.0, max(level * rate(w), PROP_FLOOR if prop else 0.02))
+            share[id(w)] = min(1.0, max(level * rate(w), least))
     return share
 
 
@@ -772,7 +1109,7 @@ def main(job_path):
 
     works = []
     for info in job["meshes"]:
-        w = prepare(info, read_surface(info, folder))
+        w = keep_lines(prepare(info, read_surface(info, folder)), height)
         works.append(w)
     lock_shared_edges(works, height)
     lowest = {}
@@ -781,22 +1118,30 @@ def main(job_path):
         small = len(w.tri) <= MIN_TRIANGLES
         lowest[id(w)] = 1.0 if small else 0.0
         if not small:
-            build(w, importance_of(w, w.info["detailBones"]))
+            build(w, importance_of(w, w.info["detailBones"], height))
 
+    # Held points take triangles from the rest of the face. Give them back, the more the tighter the limit is.
+    for w in works:
+        share = fair_share(w, works, target)
+        if len(w.peaks) and share < 1:
+            w.extra = HELD_COST * len(w.peaks) * (1 - share) / w.triangles / share
+    for w in works:
+        w.bonus *= 1 + w.extra
     results = {}
-    for number, (slack, everyone, floor) in enumerate(ROUNDS):
+    for number, (slack, over, floor) in enumerate(ROUNDS):
         if number:
-            log(f"{total:,} triangles is over the limit; allowing {slack:g}x the drift for {'every mesh' if everyone else 'meshes that kept too much'}"
+            log(f"{total:,} triangles is over the limit; allowing {slack:g}x the drift for {f'meshes that kept over {over:g}x their share' if over else 'every mesh'}"
                 f", and no less than {floor:.0%} of a mesh's fair share")
         for w in works:
             level = PROP_FLOOR if w.info["prop"] else fair_share(w, works, target)
-            if w.slack >= slack or not (everyone or results[id(w)]["ratio"] > level * 1.05):
+            if w.slack >= slack or not (over == 0 or results[id(w)]["ratio"] > level * over):
                 continue                             # not the one that is in the way: it keeps the stricter checks
             w.slack = slack
             lowest[id(w)] = 1.0 if len(w.tri) <= MIN_TRIANGLES else 0.0
             old = results[id(w)]
             old["retry"] = old["ratio"] > old["asked"] * 1.05 + 0.002      # it had to keep more than its share
-        fair = {id(w): 0.0 if w.info["prop"] else floor * fair_share(w, works, target) for w in works}
+        # A face with held points keeps more of its share: below that the irises are the next to go.
+        fair = {id(w): 0.0 if w.info["prop"] else (max(floor, FACE_FAIR) if w.extra and floor else floor) * fair_share(w, works, target) for w in works}
         total = share_out(works, target, lowest, fair, results, height)
         if total <= target:
             break
@@ -835,11 +1180,13 @@ class Layer:
         near = on[w.tri].any(axis=1)
         if on.sum() < 20 or not near.any():
             return
-        # The mesh's own space -> the assembled avatar. Around one foot that is the same for every point.
+        # The mesh's own space -> the assembled avatar, for directions. Points go by their place on the surface instead:
+        # body shapes that clothes set (a smaller foot in shoes) move each one differently.
         a = np.c_[w.pos[on], np.ones(on.sum())].astype("f8")
         self.fit = np.linalg.lstsq(a, w.world[on].astype("f8"), rcond=None)[0]
-        if np.linalg.matrix_rank(a, tol=1e-6) < 4 or np.abs(a @ self.fit - w.world[on]).max() > 0.002 * height:
-            log(f"{w.info['name']}: left out of the shoe check, its foot is bent by more than one bone")
+        size = np.linalg.svd(self.fit[:3], compute_uv=False) / w.scale
+        if np.linalg.matrix_rank(a, tol=1e-6) < 4 or size.min() < 0.3 or size.max() > 3:
+            log(f"{w.info['name']}: left out of the shoe check, its foot is bent too much")
             return
         tri = w.tri[near]
         n = np.cross(w.world[tri[:, 1]] - w.world[tri[:, 0]], w.world[tri[:, 2]] - w.world[tri[:, 0]])
@@ -853,11 +1200,30 @@ class Layer:
             pos, tri = reduced_arrays(ob)
             groups = set(np.flatnonzero(np.isin(w.bones, bones)).tolist())
             weight = np.array([sum(g.weight for g in v.groups if g.group in groups) for v in ob.data.vertices])
-            self.world, self.on = pos @ self.fit[:3] + self.fit[3], np.flatnonzero(weight > 0.5)
+            self.world, self.on = self.placed(pos, tri_near=near), np.flatnonzero(weight > 0.5)
             mask = weight > 0.5
             self.tri = tri[mask[tri].any(axis=1)]
         self.ok = len(self.tri) > 0
         self.renew()
+
+    def placed(self, pos, tri_near):
+        """Where reduced points are on the assembled avatar: carried along by the original surface they lie on."""
+        w, tri = self.w, self.w.tri[tri_near]
+        tree = BVHTree.FromPolygons(w.pos.tolist(), tri.tolist())
+        world = pos @ self.fit[:3] + self.fit[3]
+        reach = 2 * WORST_GAP / w.scale * float(np.ptp(w.world, axis=0).max())
+        for i, p in enumerate(pos.tolist()):
+            at, _, face, _ = tree.find_nearest(Vector(p), reach)
+            if at is None:
+                continue                             # not at this foot
+            a, b, c = w.pos[tri[face]].astype("f8")
+            e, f, g = b - a, c - a, np.array(at) - a
+            ee, ef, ff, ge, gf = e @ e, e @ f, f @ f, g @ e, g @ f
+            det = max(ee * ff - ef * ef, 1e-30)
+            u, v = (ff * ge - ef * gf) / det, (ee * gf - ef * ge) / det
+            here = w.world[tri[face]]
+            world[i] = here[0] + u * (here[1] - here[0]) + v * (here[2] - here[0]) + (np.array(p) - np.array(at)) @ self.fit[:3]
+        return world
 
     def renew(self):
         if self.ok:
@@ -963,36 +1329,78 @@ def share_out(works, target, lowest, fair, results, height):
     return total
 
 
-def settle(w, ratio, height, slack):
-    """The wanted share if it passes every check, or the smallest one found above it that does."""
-    if ratio >= 0.97 or len(w.tri) <= MIN_TRIANGLES:
-        return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": ""}
-    wanted, why_not = ratio, ""
+def hold_small(w):
+    """Leaves the smallest pieces (ribbing, buttons, stitches) as they are, unless too little of the mesh would be left
+    to reduce. They look cheap to Blender, so it would take them first, for next to no gain, and the checks would
+    then turn the whole mesh down."""
+    counts = np.bincount(w.island)
+    if len(counts) < 20:
+        return
+    frozen = w.frozen.copy()
     w.frozen[:] = False
-    for attempt in range(REPAIRS * 4):
+    for most in (12, 6, 2):
+        w.small[:] = False
+        w.small[w.tri[counts[w.island] <= most].ravel()] = True
+        select_free(w)
+        if 1 - w.free_share <= 0.5:
+            break
+        w.small[:] = False
+    w.frozen = frozen
+
+
+def attempt(w, ratio, height, slack, tries):
+    """Reduces to a share, keeping the spots that go wrong and trying again. None (and why) when it can't pass."""
+    w.frozen[:] = False
+    hold_small(w)
+    why = "too much of it has to stay in place"
+    for _ in range(tries):
         select_free(w)
         # Kept spots eat into the share; leave the rest of the mesh at least something to be made of.
-        least = 1 - w.free_share * 0.97
-        if ratio < least:
-            ratio = least
+        ratio = max(ratio, 1 - w.free_share * 0.97)
         if ratio >= 0.97:
             break
         ob = reduce_to(w, ratio)
-        bad, gap, why = check(w, ob, height, slack)
+        bad, gap, trouble = check(w, ob, height, slack)
         if not bad.any():
-            kept = triangles(ob) / w.triangles       # what it really came to, which can be more than asked for
-            return {"object": ob, "ratio": kept, "triangles": triangles(ob), "gap": gap,
-                    "note": f"kept {kept:.0%} instead of its {wanted:.0%} share ({why_not})" if why_not and kept > wanted * 1.05 + 0.002 else ""}
+            return {"object": ob, "ratio": triangles(ob) / w.triangles, "triangles": triangles(ob), "gap": gap}, ""
         discard(ob)
-        why_not = why
+        why = trouble
         before = w.frozen.copy()
         w.frozen[w.tri[bad[w.tri].any(axis=1)].ravel()] = True
-        stuck = attempt % REPAIRS == REPAIRS - 1 or (w.frozen == before).all()
-        if stuck or w.frozen.mean() > MOST_KEPT:
-            # Trouble all over: this mesh can't go this low. Start afresh, a little higher.
-            w.frozen[:] = False
-            ratio = min(1.0, ratio * 1.15 + 0.005)
-    return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": f"left as it was ({why_not or 'too much of it has to stay in place'})"}
+        if (w.frozen == before).all() or w.frozen.mean() > MOST_KEPT:
+            break                                    # trouble all over: this mesh can't go this low
+    return None, why
+
+
+def settle(w, ratio, height, slack):
+    """The wanted share if it passes every check, or about the smallest one found above it that does."""
+    if ratio >= 0.97 or len(w.tri) <= MIN_TRIANGLES:
+        return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": ""}
+    if w.skin:
+        slack = min(slack, SKIN_SLACK)
+    wanted, why_not, found = ratio, "", None
+    while found is None and ratio < 0.97:
+        found, why = attempt(w, ratio, height, slack, REPAIRS)
+        if found is None:
+            why_not, ratio = why, min(1.0, ratio * 1.15 + 0.005)
+    if found is None:
+        return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": f"left as it was ({why_not})"}
+    # What passes depends a little on luck, so go on downwards from there for as long as that works.
+    step = 0.88
+    for _ in range(4):
+        if found["ratio"] <= wanted * 1.1:
+            break
+        less, _ = attempt(w, max(wanted, found["ratio"] * step), height, slack, 4)
+        if less is not None and less["triangles"] < found["triangles"]:
+            discard(found["object"])
+            found = less
+        else:
+            if less is not None:
+                discard(less["object"])
+            step = (step + 1) / 2
+    kept = found["ratio"]                            # what it really came to, which can be more than asked for
+    found["note"] = f"kept {kept:.0%} instead of its {wanted:.0%} share ({why_not or 'its held points'})" if kept > wanted * 1.05 + 0.002 else ""
+    return found
 
 
 if __name__ == "__main__":

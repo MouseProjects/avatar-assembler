@@ -214,7 +214,7 @@ namespace Miffin.AvatarAssembler
         /// The material's main texture times its colour, as a readable copy no bigger than MaxSourceSize.
         /// Reads the saved properties directly, so it also works when the material's shader is missing.
         /// </summary>
-        private static Texture2D ReadMainTexture(Material m)
+        internal static Texture2D ReadMainTexture(Material m)
         {
             Texture tex = null;
             var color = Color.white;
