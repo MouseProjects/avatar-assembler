@@ -15,8 +15,10 @@ Why it doesn't tear meshes:
     slid onto its neighbour's texture or got a new open edge, that spot is kept as it was and the mesh is reduced
     again around it. A mesh that still fails keeps more triangles, and the others make up the difference.
 """
+import copy
 import json
 import os
+import re
 import sys
 import time
 
@@ -35,7 +37,8 @@ UNDER = 0.006             # of avatar height: a foot or stocking this close unde
 CLEAR = 0.0015            # and is kept at least this far under it
 PEAKS = 60                # points of a face kept in place because a blend shape moves them furthest
 FINE = 0.0012             # of avatar height: strips and specks of another colour thinner than this, such as a mouth line
-FINE_POINTS = 200         # are kept as they are, up to this many points per face
+FINE_POINTS = 200         # are kept, up to this many points per face, the mouth first
+LINE_ERROR = 0.0001       # and their outline may move this much
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
 # Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
 WORST_GAP = 0.008         # how far any bit of the original may end up from the new surface
@@ -224,6 +227,7 @@ def prepare(info, s):
     used, tri_used = np.unique(tri[good], return_inverse=True)
     w.tri = tri_used.reshape(-1, 3)
     w.corner = s.tris[good]              # the Unity vertex behind each triangle corner
+    w.good, w.lines = good, np.zeros(0, "i8")
     w.material = s.material[good]
     w.paint = s.paint[good] if getattr(s, "paint", None) is not None else None
     w.chart = charts(w.corner, len(s.pos))
@@ -251,7 +255,211 @@ def prepare(info, s):
     return w
 
 
-def importance_of(w, detail_bones, height):
+# ---------------------------------------------------------------- lines drawn on a face
+
+VISEME = re.compile(r"v[_.]?(aa|ih|ou|oh|e)$|^(あ|い|う|え|お)$|^jawOpen$", re.IGNORECASE)
+
+
+def face_share(w):
+    s = w.source
+    if s.bone_index is None or w.info.get("faceBones") is None:
+        return np.ones(len(s.pos))
+    return (np.isin(s.bone_index, w.info["faceBones"]) * s.bone_weight).sum(axis=1)
+
+
+def thin_pieces(w, height):
+    """Thin strips and specks that differ in colour from the skin around them: a mouth line, a nose mark, eyelashes.
+    Returns (thickness, triangles) of each."""
+    corner = w.world[w.tri].astype("f8")
+    center = corner.mean(axis=1)
+    n = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])
+    area = np.linalg.norm(n, axis=1) / 2
+    n /= np.maximum(2 * area[:, None], 1e-20)
+    here = np.flatnonzero((face_share(w)[w.vertex][w.tri] > 0.5).all(axis=1) & (w.paint[:, 3] > 0.3))
+    tree = KDTree(len(here))
+    for k, t in enumerate(here.tolist()):
+        tree.insert(center[t], k)
+    tree.balance()
+    different = np.zeros(len(w.tri), bool)
+    for t in here.tolist():
+        near = here[[k for _, k, _ in tree.find_range(center[t], 4 * FINE * height)]]
+        near = near[n[near] @ n[t] > 0.3]            # not the inside of the mouth behind the lips
+        around = (w.paint[near, :3] * area[near, None]).sum(axis=0) / max(area[near].sum(), 1e-20)
+        different[t] = np.abs(w.paint[t, :3] - around).max() > 0.12
+    # Joined across edges, and only where the colour goes on: a mouth line touches the pink inside of the mouth.
+    piece = np.arange(len(w.tri))
+
+    def root(t):
+        while piece[t] != t:
+            piece[t] = piece[piece[t]]
+            t = piece[t]
+        return t
+
+    edges = {}
+    for t in np.flatnonzero(different).tolist():
+        p = w.tri[t].tolist()
+        for i in range(3):
+            edges.setdefault((min(p[i], p[i - 1]), max(p[i], p[i - 1])), []).append(t)
+    for sharing in edges.values():
+        for other in sharing[1:]:
+            if np.abs(w.paint[sharing[0], :3] - w.paint[other, :3]).max() < 0.1:
+                piece[root(other)] = root(sharing[0])
+    groups = {}
+    for t in np.flatnonzero(different).tolist():
+        groups.setdefault(root(t), []).append(t)
+    found = []
+    for tris in groups.values():
+        points = np.unique(w.tri[tris])
+        length = float(np.linalg.norm(np.ptp(w.world[points], axis=0)))
+        if length > FINE * height / 2 and area[tris].sum() / length < FINE * height:
+            found.append((float(area[tris].sum()) / length, length, tris))
+    return found
+
+
+def straighten(tris, poses, limit, faces, around, fixed):
+    """Takes points out of one thin piece, along its own outline, as long as neither the outline nor any mouth shape
+    moves by more than the limit. Left to Blender it would lose its thickness instead: that moves the surface less."""
+    tris = [t for t in tris if t in faces]           # a neighbouring piece may have used some up
+    sides = {}
+    for t in tris:
+        p = faces[t][0]
+        for i in range(3):
+            sides.setdefault(frozenset((p[i], p[i - 1])), []).append(t)
+    gone = {e: [] for e, t in sides.items() if len(t) == 1}       # the outline, and the points already taken out of it
+    points = {p for t in tris for p in faces[t][0]}
+
+    def off_line(hidden, a, b):
+        d = poses[:, b] - poses[:, a]
+        q = poses[:, hidden] - poses[:, a][:, None]
+        t = np.clip(np.einsum("sij,sj->si", q, d) / np.maximum(np.einsum("sj,sj->s", d, d), 1e-20)[:, None], 0, 1)
+        return float(np.linalg.norm(q - t[..., None] * d[:, None], axis=2).max())
+
+    def fits(v, u):
+        """What the triangles around v become when v moves onto u, or None when that would fold or tear something."""
+        ring = [t for t in around[v] if t in faces]
+        shared = [t for t in ring if u in faces[t][0]]
+        linked = lambda x: {p for t in around[x] if t in faces for p in faces[t][0]} - {x}
+        if len(shared) != 2 or len(linked(u) & linked(v)) != 2:
+            return None
+        own = {faces[t][1][faces[t][0].index(v)] for t in ring}
+        to = {faces[t][1][faces[t][0].index(u)] for t in shared}
+        if len(own) > 1 or len(to) > 1:
+            return None                              # a texture seam runs through here
+        new, to = {}, to.pop()
+        for t in ring:
+            if t in shared:
+                continue
+            p, c = faces[t]
+            k = p.index(v)
+            q = p[:k] + (u,) + p[k + 1:]
+            for pose in poses[:: max(1, len(poses) // 4)]:
+                before = np.cross(pose[p[1]] - pose[p[0]], pose[p[2]] - pose[p[0]])
+                after = np.cross(pose[q[1]] - pose[q[0]], pose[q[2]] - pose[q[0]])
+                if before @ after <= 0.5 * np.linalg.norm(before) * np.linalg.norm(after):
+                    return None
+            new[t] = (q, c[:k] + (to,) + c[k + 1:])
+        return shared, new
+
+    while True:
+        beside = {}
+        for e in gone:
+            for p in e:
+                beside.setdefault(p, []).append(next(iter(e - {p})))
+        options = []
+        for v in points - fixed:
+            ends = beside.get(v)
+            if ends is None:                         # not on the outline: onto its nearest neighbour
+                near = {p for t in around[v] if t in faces for p in faces[t][0]} - {v}
+                if near:
+                    u = min(near, key=lambda p: float(np.linalg.norm(poses[0, p] - poses[0, v])))
+                    options.append((0.5 * float(np.linalg.norm(poses[:, u] - poses[:, v], axis=1).max()), v, u, None))
+            elif len(ends) == 2 and ends[0] != ends[1]:
+                hidden = [v] + gone[frozenset((v, ends[0]))] + gone[frozenset((v, ends[1]))]
+                error = off_line(hidden, *ends)
+                for u in ends:
+                    options.append((error, v, u, (ends, hidden)))
+        touched = set()
+        for error, v, u, line in sorted(options, key=lambda o: o[:3]):
+            if error > limit:
+                break
+            if v in touched or u in touched or line and (line[0][0] in touched or line[0][1] in touched):
+                continue
+            if line and frozenset(line[0]) in gone:
+                continue                             # the last triangle of a tip
+            change = fits(v, u)
+            if change is None:
+                continue
+            touched |= {v, u} | {p for t in around[v] if t in faces for p in faces[t][0]}
+            for t in change[0]:
+                del faces[t]
+            faces.update(change[1])
+            around[u] = [t for t in set(around[u]) | set(change[1]) if t in faces]
+            around[v] = []
+            points.discard(v)
+            if line:
+                (a, b), hidden = line
+                del gone[frozenset((v, a))], gone[frozenset((v, b))]
+                gone[frozenset((a, b))] = hidden
+        if not touched:
+            return points
+
+
+def keep_lines(w, height):
+    """Straightens the thin lines of a face and marks their points to stay. Returns the mesh to go on with."""
+    w.lines = np.zeros(0, "i8")
+    if w.paint is None or len(w.source.shapes) < 8 or len(w.tri) == 0:
+        return w
+    s = w.source
+    pieces = thin_pieces(w, height)
+    if not pieces:
+        return w
+    names = [f.get("shape", "") for f in w.info["shapeFrames"]]
+    talk = [i for i, name in enumerate(names) if VISEME.search(name)]
+    poses, moves = [w.pos.astype("f8")], np.zeros(len(w.pos), bool)
+    for i in talk[:16]:
+        index, dpos, _ = s.shapes[i]
+        d = np.zeros((len(s.pos), 3))
+        d[index] = dpos
+        poses.append(w.pos + d[w.vertex])
+        moves |= np.linalg.norm(d[w.vertex], axis=1) > 1e-3 * float(np.ptp(w.pos, axis=0).max())
+    poses = np.stack(poses)
+
+    def order(piece):
+        thickness, length, tris = piece
+        if moves[np.unique(w.tri[tris])].mean() > 0.5:
+            return 0, -length                        # the mouth, longest line first
+        return (1 if length < 5 * FINE * height else 2), thickness       # small marks (nose), then eyes and brows
+
+    faces = {t: (tuple(p), tuple(c)) for t, (p, c) in enumerate(zip(w.tri.tolist(), w.corner.tolist()))}
+    around = [[] for _ in range(len(w.pos))]
+    for t, (p, _) in faces.items():
+        for x in p:
+            around[x].append(t)
+    kept, held = set(), [0, 0, 0]
+    for piece in sorted(pieces, key=order):
+        points = straighten(piece[2], poses, LINE_ERROR * height / w.scale, faces, around, kept)
+        if len(kept | points) <= FINE_POINTS:
+            held[order(piece)[0]] += len(points - kept)
+            kept |= points
+    log(f"{w.info['name']}: thin lines on the face kept with {held[0]} points at the mouth, {held[1]} for small marks, {held[2]} elsewhere")
+    if not kept:
+        return w
+    # Back to Unity's own vertices, and through the normal preparation once more.
+    left = sorted(faces)
+    unity = {c for t in left for p, c in zip(*faces[t]) if p in kept}
+    slim = copy.copy(s)
+    whole = np.flatnonzero(w.good)[left]
+    slim.tris = np.array([faces[t][1] for t in left], s.tris.dtype)
+    slim.material, slim.paint = s.material[whole], s.paint[whole]
+    n = prepare(w.info, slim)
+    n.triangles = w.triangles
+    flag = np.zeros(len(s.pos), bool)
+    flag[list(unity)] = True
+    n.lines = np.unique(n.tri[flag[n.corner]])
+    return n
+
+
+def importance_of(w, detail_bones):
     """1 where cuts show most: hands, and skin that moves with blend shapes (mouth, eyes)."""
     s, n = w.source, len(w.source.pos)
     value = np.zeros(n, "f4")
@@ -270,55 +478,11 @@ def importance_of(w, detail_bones, height):
             moved[index[np.linalg.norm(dpos, axis=1) > limit]] += 1
         value = np.maximum(value, np.clip(moved / 6.0, 0, 1) * face)
         face = np.broadcast_to(face, n)
-        w.peaks = np.unique(np.r_[peaks_of(w, limit, face), fine_lines(w, face, height)])
+        w.peaks = np.unique(np.r_[peaks_of(w, limit, face), w.lines])
     value = value[w.vertex]
     w.bonus = 1.0 + 1.5 * float(value[w.tri].mean())       # a face or a hand gets a bigger share of the limit than a sleeve
     value[w.seams] = 1.0     # edges of trims, eyes and other textures: they show when they move
     return value
-
-
-def fine_lines(w, face, height):
-    """Points of thin strips and specks that differ in colour from the skin around them: a mouth line, a nose mark.
-    Losing one hardly moves the surface, so no other check would notice."""
-    none = np.zeros(0, "i8")
-    if w.paint is None:
-        return none
-    corner = w.world[w.tri].astype("f8")
-    center = corner.mean(axis=1)
-    n = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])
-    area = np.linalg.norm(n, axis=1) / 2
-    n /= np.maximum(2 * area[:, None], 1e-20)
-    here = np.flatnonzero((face[w.vertex][w.tri] > 0.5).all(axis=1) & (w.paint[:, 3] > 0.3))
-    if len(here) == 0:
-        return none
-    tree = KDTree(len(here))
-    for k, t in enumerate(here.tolist()):
-        tree.insert(center[t], k)
-    tree.balance()
-    different = np.zeros(len(w.tri), bool)
-    for t in here.tolist():
-        near = here[[k for _, k, _ in tree.find_range(center[t], 4 * FINE * height)]]
-        near = near[n[near] @ n[t] > 0.3]            # not the inside of the mouth behind the lips
-        around = (w.paint[near, :3] * area[near, None]).sum(axis=0) / max(area[near].sum(), 1e-20)
-        different[t] = np.abs(w.paint[t, :3] - around).max() > 0.12
-    if not different.any():
-        return none
-    tri = w.tri[different]
-    piece = charts(tri, len(w.pos))
-    found = []
-    for k in range(piece.max() + 1):
-        points = np.unique(tri[piece == k])
-        size = float(area[different][piece == k].sum())
-        length = float(np.linalg.norm(np.ptp(w.world[points], axis=0)))
-        if length > FINE * height / 2 and size / length < FINE * height:
-            found.append((size / length, points))
-    kept = none
-    for _, points in sorted(found, key=lambda f: f[0]):          # the thinnest first: they would go first
-        if len(kept) + len(points) <= FINE_POINTS:
-            kept = np.r_[kept, points]
-    if len(kept):
-        log(f"{w.info['name']}: {len(kept)} points of thin lines and marks on the face kept")
-    return kept
 
 
 def peaks_of(w, limit, face):
@@ -823,7 +987,7 @@ def main(job_path):
 
     works = []
     for info in job["meshes"]:
-        w = prepare(info, read_surface(info, folder))
+        w = keep_lines(prepare(info, read_surface(info, folder)), height)
         works.append(w)
     lock_shared_edges(works, height)
     lowest = {}
@@ -832,7 +996,7 @@ def main(job_path):
         small = len(w.tri) <= MIN_TRIANGLES
         lowest[id(w)] = 1.0 if small else 0.0
         if not small:
-            build(w, importance_of(w, w.info["detailBones"], height))
+            build(w, importance_of(w, w.info["detailBones"]))
 
     results = {}
     for number, (slack, everyone, floor) in enumerate(ROUNDS):
