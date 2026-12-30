@@ -46,7 +46,8 @@ namespace Miffin.AvatarAssembler
             public int vertexCount;
             public List<UvChannel> uvChannels = new List<UvChannel>();
             public List<int> subMeshIndexCounts = new List<int>();
-            public List<int> detailBones = new List<int>();
+            /// <summary>Bones of the hands, and of the head (where blend shapes mean mouth and eyes).</summary>
+            public List<int> detailBones = new List<int>(), faceBones = new List<int>();
             public List<ShapeFrame> shapeFrames = new List<ShapeFrame>();
         }
 
@@ -98,8 +99,9 @@ namespace Miffin.AvatarAssembler
                 Directory.CreateDirectory(temp);
                 var job = new Job { targetTriangles = (int)target, height = Height(ctx.root, renderers) };
                 var handNames = HandBones(ctx.root);
+                var headName = HeadBone(ctx.root);
                 for (var i = 0; i < usable.Count; i++)
-                    job.meshes.Add(Write(usable[i], i, PropRules.IsProp(usable[i], ctx), handNames, temp));
+                    job.meshes.Add(Write(usable[i], i, PropRules.IsProp(usable[i], ctx), handNames, headName, temp));
                 File.WriteAllText(Path.Combine(temp, "job.json"), JsonUtility.ToJson(job), new UTF8Encoding(false));
                 // The project can be on a network drive; Blender reads its script from the local copy.
                 File.Copy(Path.GetFullPath(Script), Path.Combine(temp, "optimize_avatar.py"));
@@ -166,6 +168,20 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>Names of the hand and finger bones. Outfits have their own copies with the same names.</summary>
+        private static string HeadBone(GameObject root)
+        {
+            var animator = root.GetComponent<Animator>();
+            var head = animator != null && animator.avatar != null && animator.avatar.isHuman ? animator.GetBoneTransform(HumanBodyBones.Head) : null;
+            return head != null ? head.name : null;
+        }
+
+        private static bool IsUnder(Transform t, string name)
+        {
+            for (; t != null; t = t.parent)
+                if (t.name == name) return true;
+            return false;
+        }
+
         private static HashSet<string> HandBones(GameObject root)
         {
             var names = new HashSet<string>();
@@ -183,7 +199,7 @@ namespace Miffin.AvatarAssembler
 
         // ------------------------------------------------------------ mesh files (same order as read_surface / write_surface in the script)
 
-        private static JobMesh Write(Renderer r, int id, bool prop, HashSet<string> handNames, string folder)
+        private static JobMesh Write(Renderer r, int id, bool prop, HashSet<string> handNames, string headName, string folder)
         {
             var mesh = MeshOf(r);
             var n = mesh.vertexCount;
@@ -218,7 +234,12 @@ namespace Miffin.AvatarAssembler
                     {
                         var bones = smr.bones;
                         for (var i = 0; i < bones.Length; i++)
-                            if (bones[i] != null && handNames.Contains(bones[i].name)) info.detailBones.Add(i);
+                        {
+                            if (bones[i] == null) continue;
+                            if (handNames.Contains(bones[i].name)) info.detailBones.Add(i);
+                            // Without a known head, blend shapes count everywhere.
+                            if (headName == null || IsUnder(bones[i], headName)) info.faceBones.Add(i);
+                        }
                     }
                 }
                 for (var s = 0; s < mesh.subMeshCount; s++)

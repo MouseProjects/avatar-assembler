@@ -240,6 +240,49 @@ def fussy_clothes():
     return [("Shirt", surface(parts, two_bones(0, 1, 1.0)), False), ("Skin", surface([skin], two_bones(0, 1, 0.7)), False)]
 
 
+def double_sided_face():
+    """A face mesh of which nearly all moves with blend shapes, with lashes drawn from both sides on the same vertices."""
+    head = grid(around(lambda u, v: 0.1 * np.sin(np.pi * np.clip(v, 1e-6, 1)) + 0.004 * np.sin(12 * np.pi * u) * np.sin(np.pi * v), lambda v: 1.4 + 0.2 * v), 120, 80, True)
+    lash = grid(lambda u, v: np.c_[-0.04 + 0.08 * u, np.full(len(u), -0.108) - 0.01 * v, 1.5 + 0.012 * v + 0.004 * np.sin(np.pi * u)], 30, 6, False)
+    lash = (*lash[:3], np.r_[lash[3], lash[3][:, ::-1]])
+    def everywhere(k):
+        def f(pos):
+            i = np.where(pos[:, 1] < 0.08)[0]
+            d = np.zeros((len(i), 3))
+            d[:, k % 3] = 0.004 * np.sin(40 * pos[i, 2] + k)
+            return i, d, d * 0
+        return f
+    return [("Face", surface([head, lash], two_bones(1, 1, 0), [everywhere(k) for k in range(12)]), False),
+            ("Coat", fussy_clothes()[1][1], False)]
+
+
+def test_untouched():
+    """The checks must be happy with a mesh nobody has reduced."""
+    for name, s, _ in avatar() + fussy_clothes() + double_sided_face():
+        info = {"name": name, "prop": False, "detailBones": [], "uvChannels": [{"size": 2}]}
+        w = oa.prepare(info, s)
+        oa.build(w, oa.importance_of(w, []))
+        w.object.data.calc_loop_triangles()
+        bad, gap, why = oa.check(w, w.object, 1.6, 1.0)
+        assert not bad.any(), f"{name}: {bad.sum()} points fail before any reduction: {why}"
+
+
+def test_face(share):
+    meshes = double_sided_face()
+    before = sum(len(s.tris) for _, s, _ in meshes)
+    result, out = run(meshes, int(before * share))
+    after = sum(len(o.tris) for o in out)
+    keep = [len(o.tris) / len(s.tris) for (_, s, _), o in zip(meshes, out)]
+    print(f"\ndouble-sided face: {before:,} -> {after:,} (limit {int(before * share):,}), face keeps {keep[0]:.0%}, coat {keep[1]:.0%}")
+    assert before * share * 0.9 < after <= before * share, after
+    assert keep[0] > keep[1] * 1.3, "the face should keep more than the coat"
+    # The lashes are still seen from both sides.
+    o = out[0]
+    t = o.tris[(o.pos[o.tris][:, :, 1] < -0.1075).all(axis=1)]
+    facing = np.cross(o.pos[t[:, 1]] - o.pos[t[:, 0]], o.pos[t[:, 2]] - o.pos[t[:, 0]])[:, 2]
+    assert (facing > 0).any() and (facing < 0).any(), "a side of the lashes is gone"
+
+
 def test_fussy(share):
     meshes = fussy_clothes()
     before = sum(len(s.tris) for _, s, _ in meshes)
@@ -269,8 +312,14 @@ if __name__ == "__main__":
     if "fussy" in sys.argv:
         test_fussy(float(sys.argv[-1]))
         wanted = [32000]
+    if "face" in sys.argv:
+        wanted = [70000]
     for target in wanted or (70000, 32000, 14000):
         test(target)
+    if "face" in sys.argv or not wanted:
+        test_untouched()
+        test_face(0.35)
+        test_face(0.16)
     if not wanted:
         test_fussy(0.4)
         test_fussy(0.18)
