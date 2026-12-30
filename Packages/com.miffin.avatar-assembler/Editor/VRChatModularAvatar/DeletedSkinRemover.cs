@@ -11,6 +11,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
     /// that when the avatar is built, after our reduction, so triangles would be spent on skin nobody gets to see and
     /// the reduced leftovers could stick out. This takes the same skin out first, by Modular Avatar's own rule: a
     /// triangle goes when a corner of it moves further than the changer's threshold in that blend shape.
+    /// Bits of skin this cuts off from the rest go too when clothes are all around them (toe tips in a shoe).
     /// Ranked scenes only, on a copy of the mesh. Skin that comes back when a menu takes the clothes off stays.
     /// </summary>
     public class DeletedSkinRemover : IAvatarPostProcessor
@@ -25,6 +26,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             if (changes.All(c => c.change.ChangeType != ShapeChangeType.Delete)) return;
 
             var toggled = HiddenSurfaceRemover.ToggledNames(ctx.root);
+            List<Vector3> cloth = null;
             foreach (var group in changes.GroupBy(c => c.renderer))
             {
                 var renderer = group.Key;
@@ -45,22 +47,31 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
                 var mesh = Object.Instantiate(source);
                 mesh.name = source.name;
-                var removed = 0;
+                var parts = Enumerable.Range(0, mesh.subMeshCount).Where(s => mesh.GetTopology(s) == MeshTopology.Triangles)
+                    .Select(s => (index: s, tris: mesh.GetTriangles(s))).ToList();
+                var all = parts.SelectMany(p => p.tris).ToArray();
+                var keep = Enumerable.Range(0, all.Length / 3).Select(t => !gone[all[t * 3]] && !gone[all[t * 3 + 1]] && !gone[all[t * 3 + 2]]).ToArray();
+                var removed = keep.Count(k => !k);
+                if (removed == 0) { Object.DestroyImmediate(mesh); continue; }
+                cloth ??= HiddenSurfaceRemover.OpaqueClothes(ctx.root, toggled);
+                var points = HiddenSurfaceRemover.Baked(renderer).verts;
+                var height = Mathf.Max(0.5f, points.Max(p => p.y) - ctx.root.transform.position.y);
+                var loose = CutOffPieces.Find(points, all, keep, cloth, height * 0.1f);
+                var looseCount = loose.Count(l => l);
                 var left = 0;
-                for (var s = 0; s < mesh.subMeshCount; s++)
+                var number = 0;
+                foreach (var (s, tris) in parts)
                 {
-                    if (mesh.GetTopology(s) != MeshTopology.Triangles) continue;
-                    var tris = mesh.GetTriangles(s);
                     var kept = new List<int>(tris.Length);
-                    for (var t = 0; t < tris.Length; t += 3)
+                    for (var t = 0; t < tris.Length; t += 3, number++)
                     {
-                        if (gone[tris[t]] || gone[tris[t + 1]] || gone[tris[t + 2]]) { removed++; continue; }
+                        if (!keep[number] || loose[number]) continue;
                         kept.Add(tris[t]); kept.Add(tris[t + 1]); kept.Add(tris[t + 2]);
                     }
                     left += kept.Count;
                     mesh.SetTriangles(kept, s, false);
                 }
-                if (removed == 0 || left == 0) { Object.DestroyImmediate(mesh); continue; }
+                if (left == 0) { Object.DestroyImmediate(mesh); continue; }
 
                 var folder = $"{RankContext.OutputFolder ?? TargetSceneUtility.RecipeFolder(ctx.recipe)}/Deleted_{rank.name}";
                 TargetSceneUtility.EnsureFolder(folder);
@@ -69,7 +80,8 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 AssetDatabase.CreateAsset(mesh, path);
                 renderer.sharedMesh = mesh;
                 EditorUtility.SetDirty(renderer);
-                ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: took {removed:N0} triangles out of a copy of {renderer.name} that the clothes delete anyway.");
+                ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: took {removed:N0} triangles out of a copy of {renderer.name} that the clothes delete anyway" +
+                    (looseCount > 0 ? $", and {looseCount:N0} in small pieces that left behind inside the clothes." : "."));
             }
         }
 

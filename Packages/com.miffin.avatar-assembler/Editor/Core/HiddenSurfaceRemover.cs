@@ -109,6 +109,23 @@ namespace Miffin.AvatarAssembler
             }
         }
 
+        /// <summary>The worn clothes that always hide what is under them, as triangle corners in world space.</summary>
+        public static List<Vector3> OpaqueClothes(GameObject root, HashSet<string> toggled)
+        {
+            var corners = new List<Vector3>();
+            foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (r.sharedMesh == null || !r.enabled || !r.gameObject.activeInHierarchy || IsEditorOnly(r.transform)) continue;
+                if (BodyName.IsMatch(r.name) && !NotBody.IsMatch(r.name) || NotCover.IsMatch(r.name)) continue;
+                if (!Opaque(r) || IsToggled(r.transform, root.transform, toggled)) continue;
+                var points = Baked(r).verts;
+                for (var s = 0; s < r.sharedMesh.subMeshCount; s++)
+                    if (r.sharedMesh.GetTopology(s) == MeshTopology.Triangles)
+                        corners.AddRange(r.sharedMesh.GetTriangles(s).Select(i => points[i]));
+            }
+            return corners;
+        }
+
         private static Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> Grid(IEnumerable<SkinnedMeshRenderer> renderers, float reach)
         {
             var grid = new Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>>();
@@ -146,7 +163,7 @@ namespace Miffin.AvatarAssembler
         private static Vector3Int Cell(Vector3 p, float size) =>
             new Vector3Int(Mathf.FloorToInt(p.x / size), Mathf.FloorToInt(p.y / size), Mathf.FloorToInt(p.z / size));
 
-        private static (Vector3[] verts, Vector3[] normals) Baked(SkinnedMeshRenderer r)
+        public static (Vector3[] verts, Vector3[] normals) Baked(SkinnedMeshRenderer r)
         {
             var m = new Mesh();
             r.BakeMesh(m, true);
