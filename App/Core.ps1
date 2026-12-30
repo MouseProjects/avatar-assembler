@@ -67,7 +67,7 @@ $ShaderPresets = @{
         'lil-anime'    = 'Anime (hard shadows and outlines)'
         'lil-illust'   = 'Illustration (soft shadows, backlight, thin outlines)'
         'lil-outline'  = 'Soft with outlines'
-        'lil-standard' = 'Standard (soft, no outlines)'
+        'lil-standard' = 'Standard (soft, adds no outlines)'
     }
     'poiyomi' = [ordered]@{
         'original' = 'As the creators made it'
@@ -75,7 +75,6 @@ $ShaderPresets = @{
         'poi-toon' = 'QuickToon (soft toon shadows)'
         'poi-cel'  = 'QuickCel (crisp but subtle shadows)'
         'poi-flat' = 'QuickFlat (even, no shadows)'
-        'poi-wrap' = 'QuickWrap (soft, rounded light)'
     }
 }
 

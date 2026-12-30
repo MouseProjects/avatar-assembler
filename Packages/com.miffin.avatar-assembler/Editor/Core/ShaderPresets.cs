@@ -39,7 +39,6 @@ namespace Miffin.AvatarAssembler
             ["poi-toon"] = "MP_QuickToon",
             ["poi-cel"] = "MP_QuickCel",
             ["poi-flat"] = "MP_QuickFlat",
-            ["poi-wrap"] = "MP_QuickWrap",
         };
 
         // Eyes, brows, lashes and the mouth are drawn flat on purpose; shading or outlines spoil them.
@@ -254,6 +253,8 @@ namespace Miffin.AvatarAssembler
                 foreach (var c in group) sum += c;
                 m.SetColor(group.Key, sum / group.Count());
             }
+            // The skin presets keep shadow almost out of sight from the front; without lines or rim nothing would show.
+            if (m.HasProperty("_ShadowBorder")) m.SetFloat("_ShadowBorder", Mathf.Max(m.GetFloat("_ShadowBorder"), 0.45f));
             foreach (var name in new[] { "_UseRim", "_UseBacklight" })
                 if (m.HasProperty(name)) m.SetFloat(name, 0f);
         }
