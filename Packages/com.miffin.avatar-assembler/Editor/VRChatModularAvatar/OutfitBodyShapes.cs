@@ -25,8 +25,12 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
         [InitializeOnLoadMethod]
         private static void ShareWithBlender() => BlenderOptimizer.WornShapes = Worn;
 
-        /// <summary>What the switched-on Shape Changers of the scene, ours and the outfit author's, will set when the avatar is built.</summary>
-        private static IEnumerable<(SkinnedMeshRenderer renderer, string shape, float value)> Worn(GameObject root)
+        /// <summary>What the switched-on Shape Changers of the scene will set when the avatar is built. "Delete" sets nothing: that skin goes.</summary>
+        private static IEnumerable<(SkinnedMeshRenderer renderer, string shape, float value)> Worn(GameObject root) =>
+            Changes(root).Where(c => c.change.ChangeType == ShapeChangeType.Set).Select(c => (c.renderer, c.change.ShapeName, c.change.Value));
+
+        /// <summary>The entries of the switched-on Shape Changers, ours and the outfit author's, with the mesh each one is for.</summary>
+        internal static IEnumerable<(ModularAvatarShapeChanger changer, SkinnedMeshRenderer renderer, ChangedShape change)> Changes(GameObject root)
         {
             foreach (var changer in root.GetComponentsInChildren<ModularAvatarShapeChanger>())
             {
@@ -37,7 +41,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 {
                     var target = s.Object?.Get(changer);
                     var renderer = target != null ? target.GetComponent<SkinnedMeshRenderer>() : null;
-                    if (renderer != null) yield return (renderer, s.ShapeName, s.ChangeType == ShapeChangeType.Delete ? 100f : s.Value);
+                    if (renderer != null && renderer.sharedMesh != null) yield return (changer, renderer, s);
                 }
             }
         }
