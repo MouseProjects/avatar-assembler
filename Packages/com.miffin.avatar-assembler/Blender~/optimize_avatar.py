@@ -48,6 +48,7 @@ WORST_SLIDE = 0.002       # how far a texture's edge (stripes, eyes, trims) may 
 SPECK = 0.0015            # loose pieces smaller than this may go
 REPAIRS = 7               # tries per mesh, each keeping the spots that went wrong in the last one
 MOST_KEPT = 0.1           # of a mesh's points: with more trouble spots than this, the mesh needs a bigger share
+SKIN_SLACK = 1.15         # the body's skin may never drift more than this many times the limit: necks and shoulders show it
 HELD_COST = 2             # extra triangles a face gets per point held in place, so its eyes don't pay for its mouth
 # When the limit can't be reached, in this order: drift allowed (times the normal), for meshes that kept more than this
 # many times their fair share, and the part of its fair share no mesh is cut below. Holes stay forbidden throughout.
@@ -240,7 +241,7 @@ def prepare(info, s):
     w.vertex = source_of[used]           # one Unity vertex behind each welded point
     w.pos = s.pos[w.vertex]
     w.world = s.world[w.vertex]
-    w.peaks, w.extra = np.zeros(0, "i8"), 0.0
+    w.peaks, w.extra, w.skin = np.zeros(0, "i8"), 0.0, False
     if len(used) == 0:
         return w                         # only zero-size triangles: left as it is
     # UV islands: triangles joined by an edge the texture runs across.
@@ -499,6 +500,7 @@ def importance_of(w, detail_bones, height):
     w.peaks = np.zeros(0, "i8")
     if s.bone_index is not None and len(detail_bones):
         value = np.maximum(value, (np.isin(s.bone_index, detail_bones) * s.bone_weight).sum(axis=1))
+        w.skin = bool((value > 0.5).any())           # the mesh with the hands is the body (or gloves, which are as close)
     if len(s.shapes) >= 8:
         # Only on the head: many bodies have dozens of shapes that thin them under clothes, which nobody looks at.
         face = 1.0
@@ -1077,6 +1079,7 @@ def shares(works, target, floor_of):
         room = target - other
         # A mesh's share is the common level times its bonus, never more than all of it.
         rate = (lambda w: 1.0) if prop else (lambda w: w.bonus)
+        least = PROP_FLOOR if prop else 0.02          # also when there is no room left at all
         free, fixed = list(group), 0.0
         level = 1.0
         while free:
@@ -1085,11 +1088,11 @@ def shares(works, target, floor_of):
             if not stuck:
                 break
             for w in stuck:
-                share[id(w)] = min(1.0, max(level * rate(w), floor_of(w)))
+                share[id(w)] = min(1.0, max(level * rate(w), floor_of(w), least))
                 fixed += w.triangles * share[id(w)]
                 free.remove(w)
         for w in free:
-            share[id(w)] = min(1.0, max(level * rate(w), PROP_FLOOR if prop else 0.02))
+            share[id(w)] = min(1.0, max(level * rate(w), least))
     return share
 
 
@@ -1136,7 +1139,8 @@ def main(job_path):
             lowest[id(w)] = 1.0 if len(w.tri) <= MIN_TRIANGLES else 0.0
             old = results[id(w)]
             old["retry"] = old["ratio"] > old["asked"] * 1.05 + 0.002      # it had to keep more than its share
-        fair = {id(w): 0.0 if w.info["prop"] else floor * fair_share(w, works, target) for w in works}
+        # A face with held points keeps its share: below it the irises are the next to go.
+        fair = {id(w): 0.0 if w.info["prop"] else (0.95 if w.extra else floor) * fair_share(w, works, target) for w in works}
         total = share_out(works, target, lowest, fair, results, height)
         if total <= target:
             break
@@ -1324,10 +1328,10 @@ def share_out(works, target, lowest, fair, results, height):
     return total
 
 
-def hold_small(w, ratio):
-    """Leaves the smallest pieces (ribbing, buttons, stitches) as they are, when they only take a small part of the
-    share. They look cheap to Blender, so it would take them first, for next to no gain, and the checks would then
-    turn the whole mesh down."""
+def hold_small(w):
+    """Leaves the smallest pieces (ribbing, buttons, stitches) as they are, unless too little of the mesh would be left
+    to reduce. They look cheap to Blender, so it would take them first, for next to no gain, and the checks would
+    then turn the whole mesh down."""
     counts = np.bincount(w.island)
     if len(counts) < 20:
         return
@@ -1337,7 +1341,7 @@ def hold_small(w, ratio):
         w.small[:] = False
         w.small[w.tri[counts[w.island] <= most].ravel()] = True
         select_free(w)
-        if 1 - w.free_share <= 0.5 * ratio:
+        if 1 - w.free_share <= 0.5:
             break
         w.small[:] = False
     w.frozen = frozen
@@ -1346,7 +1350,7 @@ def hold_small(w, ratio):
 def attempt(w, ratio, height, slack, tries):
     """Reduces to a share, keeping the spots that go wrong and trying again. None (and why) when it can't pass."""
     w.frozen[:] = False
-    hold_small(w, ratio)
+    hold_small(w)
     why = "too much of it has to stay in place"
     for _ in range(tries):
         select_free(w)
@@ -1371,6 +1375,8 @@ def settle(w, ratio, height, slack):
     """The wanted share if it passes every check, or about the smallest one found above it that does."""
     if ratio >= 0.97 or len(w.tri) <= MIN_TRIANGLES:
         return {"object": None, "ratio": 1.0, "triangles": w.triangles, "gap": 0.0, "note": ""}
+    if w.skin:
+        slack = min(slack, SKIN_SLACK)
     wanted, why_not, found = ratio, "", None
     while found is None and ratio < 0.97:
         found, why = attempt(w, ratio, height, slack, REPAIRS)

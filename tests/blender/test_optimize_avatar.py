@@ -506,9 +506,12 @@ def test_mixed(share):
     """Meshes that can't go far beside ones that can: the limit is still met."""
     meshes = avatar() + fussy_clothes()
     limit = int(sum(len(s.tris) for _, s, _ in meshes) * share)
-    after = sum(len(o.tris) for o in run(meshes, limit)[1])
+    out = run(meshes, limit)[1]
+    after = sum(len(o.tris) for o in out)
     print(f"\nmixed at {share:.0%}: {after:,} (limit {limit:,})")
     assert after <= limit, after
+    bag = next(len(o.tris) / len(s.tris) for (_, s, prop), o in zip(meshes, out) if prop)
+    assert bag > oa.PROP_FLOOR * 0.95, f"the bag was cut to {bag:.0%}"
 
 
 TESTS = {
