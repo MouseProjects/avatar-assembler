@@ -20,7 +20,7 @@ namespace Miffin.AvatarAssembler
     {
         public const string Original = "original";
 
-        private enum Part { Skin, Hair, Cloth, Detail }
+        private enum Part { Skin, Hair, Cloth, Detail, Mixed }
 
         // Keep the keys in step with $ShaderPresets in App/Core.ps1.
         // lilToon has a preset per kind of surface: skin, hair, cloth.
@@ -114,6 +114,7 @@ namespace Miffin.AvatarAssembler
 
                     var copy = new Material(source) { name = source.name };
                     if (poi != null) ApplyPoiyomi(copy, poi);
+                    else if (part == Part.Mixed) ApplyLilToonMixed(copy, lil);
                     else ApplyLilToon(copy, lil[part]);
                     map[source] = Save(copy, source, folder);
                 }
@@ -148,8 +149,8 @@ namespace Miffin.AvatarAssembler
 
         private static Part PartOf(string materialName, string rendererName)
         {
-            // An atlas holds skin, hair and clothes together; the clothes preset is the most neutral of the three.
-            if (materialName.StartsWith("atlas_", StringComparison.Ordinal)) return Part.Cloth;
+            // An atlas (TextureAtlaser) holds skin, hair and clothes together.
+            if (materialName.StartsWith("atlas_", StringComparison.Ordinal)) return Part.Mixed;
             foreach (var n in new[] { materialName, rendererName })
             {
                 if (DetailName.IsMatch(n)) return Part.Detail;
@@ -208,16 +209,45 @@ namespace Miffin.AvatarAssembler
             foreach (var (name, value) in Entries(preset, "floats")) m.SetFloat(name, value.floatValue);
             foreach (var (name, value) in Entries(preset, "colors")) m.SetColor(name, value.colorValue);
             foreach (var (name, value) in Entries(preset, "vectors")) m.SetVector(name, value.vector4Value);
+            // The presets add a plain beige rim, which looks washed out on strong colours. This tints it with the
+            // material's own colour instead.
+            if (m.HasProperty("_RimMainStrength")) m.SetFloat("_RimMainStrength", 1f);
 
-            IEnumerable<(string, SerializedProperty)> Entries(SerializedObject so, string list)
+            IEnumerable<(string, SerializedProperty)> Entries(SerializedObject so, string list) =>
+                LookEntries(so, list).Where(e => m.HasProperty(e.name));
+        }
+
+        /// <summary>
+        /// One material for skin, hair and clothes: the skin preset's shapes (the face is what people look at), with
+        /// the average of the three presets' colours, so clothes don't turn pink and the face doesn't get blue lines.
+        /// No rim or backlight, as those are made for one kind of surface.
+        /// </summary>
+        private static void ApplyLilToonMixed(Material m, Dictionary<Part, SerializedObject> presets)
+        {
+            bool Shaded(SerializedObject so) =>
+                LookEntries(so, "floats").Any(e => e.name == "_UseShadow" && e.value.floatValue > 0.5f);
+            ApplyLilToon(m, Shaded(presets[Part.Skin]) ? presets[Part.Skin] : presets[Part.Cloth]);
+            var colors = presets.Values.SelectMany(so => LookEntries(so, "colors"))
+                .Select(e => (e.name, color: e.value.colorValue)).ToLookup(e => e.name, e => e.color);
+            foreach (var group in colors)
             {
-                var array = so.FindProperty(list);
-                for (var i = 0; array != null && i < array.arraySize; i++)
-                {
-                    var e = array.GetArrayElementAtIndex(i);
-                    var name = e.FindPropertyRelative("name").stringValue;
-                    if (LilToonLookProperty.IsMatch(name) && m.HasProperty(name)) yield return (name, e.FindPropertyRelative("value"));
-                }
+                if (!m.HasProperty(group.Key)) continue;
+                var sum = Color.clear;
+                foreach (var c in group) sum += c;
+                m.SetColor(group.Key, sum / group.Count());
+            }
+            foreach (var name in new[] { "_UseRim", "_UseBacklight" })
+                if (m.HasProperty(name)) m.SetFloat(name, 0f);
+        }
+
+        private static IEnumerable<(string name, SerializedProperty value)> LookEntries(SerializedObject so, string list)
+        {
+            var array = so.FindProperty(list);
+            for (var i = 0; array != null && i < array.arraySize; i++)
+            {
+                var e = array.GetArrayElementAtIndex(i);
+                var name = e.FindPropertyRelative("name").stringValue;
+                if (LilToonLookProperty.IsMatch(name)) yield return (name, e.FindPropertyRelative("value"));
             }
         }
 

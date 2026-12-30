@@ -35,7 +35,7 @@ namespace Miffin.AvatarAssembler
             var poi = ProjectShader.Target;
             if (poi == null)
             {
-                ctx.result.Add(CheckSeverity.Warning, "Texture atlas skipped: Poiyomi is not in the project, so materials can't be merged.");
+                ctx.result.Add(CheckSeverity.Warning, "Texture atlas skipped: the shader is not in the project, so materials can't be merged.");
                 return;
             }
 
@@ -134,7 +134,7 @@ namespace Miffin.AvatarAssembler
             AssetDatabase.SaveAssets();
 
             ctx.result.Add(CheckSeverity.Ok,
-                $"{rank.name}: {sources.Count} materials packed into {groupMaterials.Count} atlased Poiyomi material(s) " +
+                $"{rank.name}: {sources.Count} materials packed into {groupMaterials.Count} atlased {poi.name} material(s) " +
                 $"({maxAtlas}px) on {meshCount} mesh(es), in {folder}. Normal maps and other effect textures are dropped for this rank.");
         }
 
