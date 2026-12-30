@@ -48,7 +48,8 @@ WORST_SLIDE = 0.002       # how far a texture's edge (stripes, eyes, trims) may 
 SPECK = 0.0015            # loose pieces smaller than this may go
 REPAIRS = 7               # tries per mesh, each keeping the spots that went wrong in the last one
 MOST_KEPT = 0.1           # of a mesh's points: with more trouble spots than this, the mesh needs a bigger share
-SKIN_SLACK = 1.15         # the body's skin may never drift more than this many times the limit: necks and shoulders show it
+SKIN_SLACK = 1.6          # the body's skin may never drift more than this many times the limit: necks and shoulders show it
+FACE_FAIR = 0.55          # like FAIR, for a face with held points, until the very last round
 HELD_COST = 2             # extra triangles a face gets per point held in place, so its eyes don't pay for its mouth
 # When the limit can't be reached, in this order: drift allowed (times the normal), for meshes that kept more than this
 # many times their fair share, and the part of its fair share no mesh is cut below. Holes stay forbidden throughout.
@@ -1139,8 +1140,8 @@ def main(job_path):
             lowest[id(w)] = 1.0 if len(w.tri) <= MIN_TRIANGLES else 0.0
             old = results[id(w)]
             old["retry"] = old["ratio"] > old["asked"] * 1.05 + 0.002      # it had to keep more than its share
-        # A face with held points keeps its share: below it the irises are the next to go.
-        fair = {id(w): 0.0 if w.info["prop"] else (0.95 if w.extra else floor) * fair_share(w, works, target) for w in works}
+        # A face with held points keeps more of its share: below that the irises are the next to go.
+        fair = {id(w): 0.0 if w.info["prop"] else (max(floor, FACE_FAIR) if w.extra and floor else floor) * fair_share(w, works, target) for w in works}
         total = share_out(works, target, lowest, fair, results, height)
         if total <= target:
             break
