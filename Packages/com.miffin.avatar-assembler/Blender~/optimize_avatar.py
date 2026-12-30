@@ -25,6 +25,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 IMPORTANCE = "mouseembler_importance"
 PROP_FLOOR = 0.2          # props go down to a fifth before the avatar and clothes lose anything
@@ -33,6 +34,8 @@ FAIR = 0.7                # no mesh is cut below this part of its fair share to 
 UNDER = 0.006             # of avatar height: a foot or stocking this close under a shoe counts as covered by it
 CLEAR = 0.0015            # and is kept at least this far under it
 PEAKS = 60                # points of a face kept in place because a blend shape moves them furthest
+FINE = 0.0012             # of avatar height: strips and specks of another colour thinner than this, such as a mouth line
+FINE_POINTS = 200         # are kept as they are, up to this many points per face
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
 # Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
 WORST_GAP = 0.008         # how far any bit of the original may end up from the new surface
@@ -85,6 +88,8 @@ def read_surface(info, folder):
     for _ in info["shapeFrames"]:
         count = int(r.take("<i4", 1)[0])
         s.shapes.append((r.take("<i4", count), r.take("<f4", count, 3), r.take("<f4", count, 3)))
+    # One colour per triangle, sampled from its texture. Only for faces.
+    s.paint = r.take("u1", len(s.tris), 4).astype("f4") / 255 if info.get("hasPaint") else None
     if r.at != len(r.data):
         raise ValueError(f"{info['name']}: mesh file has {len(r.data)} bytes, expected {r.at}")
     return s
@@ -220,6 +225,7 @@ def prepare(info, s):
     w.tri = tri_used.reshape(-1, 3)
     w.corner = s.tris[good]              # the Unity vertex behind each triangle corner
     w.material = s.material[good]
+    w.paint = s.paint[good] if getattr(s, "paint", None) is not None else None
     w.chart = charts(w.corner, len(s.pos))
     w.locked = np.zeros(len(used), bool)
     w.open_edges = boundary_points(w.tri) if len(w.tri) else np.zeros((0, 2), "i8")
@@ -245,7 +251,7 @@ def prepare(info, s):
     return w
 
 
-def importance_of(w, detail_bones):
+def importance_of(w, detail_bones, height):
     """1 where cuts show most: hands, and skin that moves with blend shapes (mouth, eyes)."""
     s, n = w.source, len(w.source.pos)
     value = np.zeros(n, "f4")
@@ -263,11 +269,56 @@ def importance_of(w, detail_bones):
         for index, dpos, _ in s.shapes:
             moved[index[np.linalg.norm(dpos, axis=1) > limit]] += 1
         value = np.maximum(value, np.clip(moved / 6.0, 0, 1) * face)
-        w.peaks = peaks_of(w, limit, np.broadcast_to(face, n))
+        face = np.broadcast_to(face, n)
+        w.peaks = np.unique(np.r_[peaks_of(w, limit, face), fine_lines(w, face, height)])
     value = value[w.vertex]
     w.bonus = 1.0 + 1.5 * float(value[w.tri].mean())       # a face or a hand gets a bigger share of the limit than a sleeve
     value[w.seams] = 1.0     # edges of trims, eyes and other textures: they show when they move
     return value
+
+
+def fine_lines(w, face, height):
+    """Points of thin strips and specks that differ in colour from the skin around them: a mouth line, a nose mark.
+    Losing one hardly moves the surface, so no other check would notice."""
+    none = np.zeros(0, "i8")
+    if w.paint is None:
+        return none
+    corner = w.world[w.tri].astype("f8")
+    center = corner.mean(axis=1)
+    n = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])
+    area = np.linalg.norm(n, axis=1) / 2
+    n /= np.maximum(2 * area[:, None], 1e-20)
+    here = np.flatnonzero((face[w.vertex][w.tri] > 0.5).all(axis=1) & (w.paint[:, 3] > 0.3))
+    if len(here) == 0:
+        return none
+    tree = KDTree(len(here))
+    for k, t in enumerate(here.tolist()):
+        tree.insert(center[t], k)
+    tree.balance()
+    different = np.zeros(len(w.tri), bool)
+    for t in here.tolist():
+        near = here[[k for _, k, _ in tree.find_range(center[t], 4 * FINE * height)]]
+        near = near[n[near] @ n[t] > 0.3]            # not the inside of the mouth behind the lips
+        around = (w.paint[near, :3] * area[near, None]).sum(axis=0) / max(area[near].sum(), 1e-20)
+        different[t] = np.abs(w.paint[t, :3] - around).max() > 0.12
+    if not different.any():
+        return none
+    tri = w.tri[different]
+    piece = charts(tri, len(w.pos))
+    found = []
+    for k in range(piece.max() + 1):
+        points = np.unique(tri[piece == k])
+        size = float(area[different][piece == k].sum())
+        length = float(np.linalg.norm(np.ptp(w.world[points], axis=0)))
+        if length > FINE * height / 2 and size / length < FINE * height:
+            found.append((size / length, points))
+    kept = none
+    for _, points in sorted(found, key=lambda f: f[0]):          # the thinnest first: they would go first
+        if len(kept) + len(points) <= FINE_POINTS:
+            kept = np.r_[kept, points]
+    if len(kept):
+        log(f"{w.info['name']}: {len(kept)} points of thin lines and marks on the face kept")
+    return kept
 
 
 def peaks_of(w, limit, face):
@@ -781,7 +832,7 @@ def main(job_path):
         small = len(w.tri) <= MIN_TRIANGLES
         lowest[id(w)] = 1.0 if small else 0.0
         if not small:
-            build(w, importance_of(w, w.info["detailBones"]))
+            build(w, importance_of(w, w.info["detailBones"], height))
 
     results = {}
     for number, (slack, everyone, floor) in enumerate(ROUNDS):

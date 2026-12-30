@@ -121,9 +121,11 @@ def run(meshes, target, foot=()):
                 f.write(s.tris[s.material == m].astype("<i4").tobytes())
             for index, d, n in s.shapes:
                 f.write(np.array([len(index)], "<i4").tobytes() + index.tobytes() + d.tobytes() + n.tobytes())
+            if hasattr(s, "paint"):
+                f.write((s.paint * 255).astype("u1").tobytes())
         job["meshes"].append({"id": i, "name": name, "prop": prop, "input": f"in_{i}.bin", "vertexCount": len(s.pos),
                               "hasNormals": True, "hasColors": True, "hasWeights": True, "uvChannels": [{"size": 2}],
-                              "subMeshIndexCounts": counts, "detailBones": [], "leftFoot": list(foot), "shapeFrames": [{} for _ in s.shapes]})
+                              "subMeshIndexCounts": counts, "detailBones": [], "hasPaint": hasattr(s, "paint"), "leftFoot": list(foot), "shapeFrames": [{} for _ in s.shapes]})
     with open(os.path.join(folder, "job.json"), "w") as f:
         json.dump(job, f)
     oa.main(os.path.join(folder, "job.json"))
@@ -261,7 +263,7 @@ def test_untouched():
     for name, s, _ in avatar() + fussy_clothes() + double_sided_face():
         info = {"name": name, "prop": False, "detailBones": [], "uvChannels": [{"size": 2}]}
         w = oa.prepare(info, s)
-        oa.build(w, oa.importance_of(w, []))
+        oa.build(w, oa.importance_of(w, [], 1.6))
         w.object.data.calc_loop_triangles()
         bad, gap, why = oa.check(w, w.object, 1.6, 1.0)
         assert not bad.any(), f"{name}: {bad.sum()} points fail before any reduction: {why}"
@@ -281,6 +283,36 @@ def test_face(share):
     t = o.tris[(o.pos[o.tris][:, :, 1] < -0.1075).all(axis=1)]
     facing = np.cross(o.pos[t[:, 1]] - o.pos[t[:, 0]], o.pos[t[:, 2]] - o.pos[t[:, 0]])[:, 2]
     assert (facing > 0).any() and (facing < 0).any(), "a side of the lashes is gone"
+
+
+def test_mouth_line(share):
+    """A mouth drawn as a half-millimetre row of dark triangles in the skin, and a nose mark: both are still there."""
+    ys = np.sort(np.r_[np.linspace(0, 1, 90), 0.35, 0.3555])          # 0.0005 m apart
+    face = grid(lambda u, v: np.c_[0.12 * (u - 0.5), -0.1 + 0.4 * (u - 0.5) ** 2, 1.4 + 0.09 * np.interp(v, np.linspace(0, 1, len(ys)), ys)], 90, len(ys) - 1, False)
+    s = surface([face], two_bones(1, 2, 1.0), [lambda pos, k=k: (np.arange(len(pos)), np.tile([0, 0, -0.002 * (k + 1)], (len(pos), 1)), np.zeros((len(pos), 3))) for k in range(8)])
+    dark = np.array([0.3, 0.1, 0.1, 1], "f4")
+
+    def marks(m):
+        c = m.pos[m.tris].mean(axis=1)
+        line = (c[:, 2] > 1.4315) & (c[:, 2] < 1.431995) & (np.abs(c[:, 0]) < 0.0135)
+        nose = (np.abs(c[:, 0]) < 0.0015) & (np.abs(c[:, 2] - 1.46) < 0.0012)
+        return line, nose
+
+    line, nose = marks(s)
+    s.paint = np.tile(np.array([1, 0.85, 0.8, 1], "f4"), (len(s.tris), 1))
+    s.paint[line | nose] = dark
+    coat = grid(around(lambda u, v: 0.2 + 0.02 * np.sin(12 * np.pi * u), lambda v: v), 160, 100, True)
+    meshes = [("Face", s, False), ("Coat", surface([coat], two_bones(0, 1, 0.5)), False)]
+    o = run(meshes, int(sum(len(m.tris) for _, m, _ in meshes) * share))[1][0]
+    area = lambda m, t: np.linalg.norm(np.cross(m.pos[t[:, 1]] - m.pos[t[:, 0]], m.pos[t[:, 2]] - m.pos[t[:, 0]]), axis=1).sum() / 2
+    # The texture is what shows: a triangle is dark where its texture coordinates lie in the drawn line.
+    uv = lambda m: m.uvs[0][m.tris][:, :, :2]
+    for name, mask in (("mouth line", line), ("nose mark", nose)):
+        low, high = uv(s)[mask].min(axis=(0, 1)) - 1e-4, uv(s)[mask].max(axis=(0, 1)) + 1e-4
+        inside = ((uv(o) >= low) & (uv(o) <= high)).all(axis=(1, 2))
+        left = area(o, o.tris[inside]) / area(s, s.tris[mask])
+        print(f"face at {share:.0%} ({len(s.tris):,} -> {len(o.tris):,}): {left:.0%} of the {name} left")
+        assert left > 0.95, name
 
 
 def test_layers(share):
@@ -369,7 +401,8 @@ def test_mixed(share):
 
 TESTS = {
     "untouched": test_untouched, "70000": lambda: test(70000), "32000": lambda: test(32000), "14000": lambda: test(14000),
-    "face": lambda: (test_face(0.35), test_face(0.16)), "layers": lambda: (test_layers(0.2), test_layers(0.06)),
+    "face": lambda: (test_face(0.35), test_face(0.16)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
+    "layers": lambda: (test_layers(0.2), test_layers(0.06)),
     "mixed": lambda: test_mixed(0.07),
     "fussy": lambda: (test_fussy(0.4), test_fussy(0.18)),
 }

@@ -13,6 +13,7 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   can't be reached without a hole, the scene stays over it and the report says so.
   Props are still cut first, and the imported avatar is still never changed.
 - Feet and stockings are kept just under the shoes that cover them, so they don't poke through.
+- Thin lines and marks on a face, such as a drawn mouth line, are kept in every rank.
 - The points that open the mouth and close the eyes furthest stay exactly where they were, at every rank.
 - A Blender on the PC is used when it is 5.2 or newer. Without one, the build downloads Blender once from blender.org
   (about 400 MB, kept in `%LOCALAPPDATA%\Mouseembler`). If Blender can't be used, Meshia reduces the scene as before.
