@@ -549,6 +549,7 @@ namespace Miffin.AvatarAssembler
                                 foreach (var l in measured.lines) report.AppendLine("             " + l);
                             foreach (var c in result.checks.Where(c => c.message.StartsWith("Blender", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("Marshmallow", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("No material on", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("Replaced the avatar's own", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("Could not take off", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("The avatar has no", StringComparison.Ordinal) ||

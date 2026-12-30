@@ -60,6 +60,7 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 ### Fixed
 - **Magenta outfits.** When a creator ships an outfit's materials or textures as a separate package, that package is now
   found in the avatar folder (for an extra part from elsewhere: in that part's own folder) and imported with it. Packages with only PSD files are left out.
+- The build report now warns when a mesh still has no material, and names it.
 - **The avatar's own clothes showing under an outfit** when they sit in a group, like Kaguya's school outfit. They are
   now taken off, or switched in the Outfits menu, like single pieces were before.
 - Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
