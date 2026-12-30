@@ -86,7 +86,10 @@ namespace Miffin.AvatarAssembler.VRChat
                 if (!ApplyPreset(ctx, component, animator, parts, out left, out right, out how) &&
                     !ApplyFit(ctx, component, setup.transform, animator, parts, out left, out right, out how))
                 {
-                    Skip(ctx, how);
+                    if (left == null || right == null)
+                        ctx.result.Add(CheckSeverity.Warning, "Marshmallow chest physics skipped: this avatar has no left and right " +
+                            "breast bones, so there is nothing for it to move.");
+                    else Skip(ctx, how);
                     return;
                 }
 
@@ -218,7 +221,7 @@ namespace Miffin.AvatarAssembler.VRChat
             out Transform left, out Transform right, out string how)
         {
             FindBreastBones(ctx.root.transform, animator, parts, out left, out right);
-            if (left == null || right == null) { how = "no left and right breast bones were found on this avatar"; return false; }
+            if (left == null || right == null) { how = "no breast bones"; return false; }
             var place = setup.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "marshmallow_PB_L");
             if (place == null) { how = "its setup prefab has changed in this version"; return false; }
 

@@ -79,7 +79,8 @@ again after a few months.
    - **Marshmallow chest physics**: needs your own copy of [Marshmallow PB](https://booth.pm/ja/items/4511536) (paid).
      The first time you tick it, pick the file you downloaded or the folder it is in; pick the folder if you also have the
      additional preset packs. Goes in the Poor and Full scenes only, because it uses 18 PhysBones. Without a preset for
-     your avatar it is fitted automatically, so try it in Play mode before uploading. Marshmallow PB's licence does not
+     your avatar it is fitted automatically, so try it in Play mode before uploading. The avatar needs left and right breast
+     bones; one without them (Karin, for example) is built without it and the report says so. Marshmallow PB's licence does not
      allow selling or sharing an avatar with it inside.
    - **Set up face and eye tracking**: only does something if the avatar has face tracking blendshapes.
    - **Limit texture sizes** (on by default): main textures at most 1024, normal maps, masks and alpha maps at most 256.

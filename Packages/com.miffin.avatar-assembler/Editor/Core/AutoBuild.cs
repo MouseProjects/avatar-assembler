@@ -462,6 +462,8 @@ namespace Miffin.AvatarAssembler
                             Log("RESULT " + line);
                             if (measured != null)
                                 foreach (var l in measured.lines) report.AppendLine("             " + l);
+                            foreach (var c in result.checks.Where(c => c.message.StartsWith("Marshmallow", StringComparison.Ordinal)))
+                                report.AppendLine("             " + c.message);
                             foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);
 
                             if (!string.IsNullOrEmpty(result.scenePath)) scenes++;

@@ -11,7 +11,8 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   folder and remembers it (change it in Settings > Marshmallow PB); a button opens the Booth page if you don't have it.
   Nothing from Marshmallow PB is included in Mouseembler.
   - Build Avatar imports it with its additional preset packs and sets it up: with the avatar's own preset when there is
-    one (Kaguya, for example), otherwise fitted to the breast bones and chest mesh.
+    one (Kaguya, for example), otherwise fitted to the breast bones and chest mesh. An avatar
+    without breast bones (Karin, for example) can't use it; the build report says so.
   - It replaces the chest PhysBones of the avatar and its outfits in that scene only.
   - It uses 18 PhysBones, so it goes in the **Poor** and **Full** scenes. Excellent, Good and Medium scenes keep the
     avatar's own chest PhysBones. PC VRChat only; VRM files are not affected.
