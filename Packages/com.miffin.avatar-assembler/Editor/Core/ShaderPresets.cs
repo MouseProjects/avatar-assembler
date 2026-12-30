@@ -1,0 +1,276 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Miffin.AvatarAssembler
+{
+    /// <summary>
+    /// The look picked next to the shader in Mouseembler. Every look is a preset the shader's own authors ship
+    /// inside the shader package (lilToon/Presets, _PoiyomiShaders/Presets), read from the project when a scene
+    /// is made, so nothing is bundled and a newer shader brings its newer presets.
+    /// A look goes on copies of the scene's materials. Imported materials are never changed, and textures,
+    /// tints, normal maps, emission, transparency and culling stay as the avatar's creator set them.
+    /// </summary>
+    public static class ShaderPresets
+    {
+        public const string Original = "original";
+
+        private enum Part { Skin, Hair, Cloth, Detail }
+
+        // Keep the keys in step with $ShaderPresets in App/Core.ps1.
+        // lilToon has a preset per kind of surface: skin, hair, cloth.
+        private static readonly Dictionary<string, string[]> LilToonLooks = new Dictionary<string, string[]>
+        {
+            ["lil-anime"] = new[] { "Skin-Anime", "Hair-Anime", "Cloth-Anime" },
+            ["lil-illust"] = new[] { "Skin-Illust", "Hair-Illust", "Cloth-Illust" },
+            ["lil-outline"] = new[] { "Skin-OutlineShadow", "Hair-OutlineRimLight", "Cloth-Outline" },
+            ["lil-standard"] = new[] { "Skin-Flat", "Hair-Standard", "Cloth-Standard" },
+        };
+
+        // Poiyomi has one preset for the whole avatar. Toon and Pro use the same files.
+        private static readonly Dictionary<string, string> PoiyomiLooks = new Dictionary<string, string>
+        {
+            ["poi-lil"] = "MP_LilConversion",
+            ["poi-toon"] = "MP_QuickToon",
+            ["poi-cel"] = "MP_QuickCel",
+            ["poi-flat"] = "MP_QuickFlat",
+            ["poi-wrap"] = "MP_QuickWrap",
+        };
+
+        // Eyes, brows, lashes and the mouth are drawn flat on purpose; shading or outlines spoil them.
+        private static readonly Regex DetailName = new Regex(
+            @"eye(?!patch|wear)|iris|pupil|brow(?!n)|(?<![fs])lash|mouth|teeth|tongue|tears|目|瞳|眉|睫|まつげ|口|歯|舌",
+            RegexOptions.IgnoreCase);
+        private static readonly Regex HairName = new Regex(
+            @"hair(?![ _-]?(pin|clip|band|acc|ribbon|tie))|bangs|ahoge|髪", RegexOptions.IgnoreCase);
+        private static readonly Regex SkinName = new Regex(
+            @"skin|body(?!suit|[ _-]?(suit|harness|chain))|(?<!sur)face|head(?!phone|band|set|dress|gear)|顔|体|肌|素体", RegexOptions.IgnoreCase);
+
+        // The parts of a lilToon preset that make its look. The rest would reset the creator's own work
+        // (main colour, normal map, emission, matcap, stencil, blending, culling).
+        private static readonly Regex LilToonLookProperty = new Regex(
+            @"^_(UseShadow|Shadow(?!.*LOD$).*|UseRim|Rim.*|UseBacklight|Backlight.*|BackfaceForceShadow|" +
+            @"Outline(Color|LitColor|LitApplyTex|LitScale|LitOffset|LitShadowReceive|Width|FixWidth|EnableLighting|TexHSVG))$");
+
+        private static readonly Regex KeywordAttribute = new Regex(@"^(?<type>ThryToggle|Toggle|KeywordEnum)\s*\((?<args>.*)\)$");
+
+        public static bool IsKnown(string key) => key != null && (LilToonLooks.ContainsKey(key) || PoiyomiLooks.ContainsKey(key));
+
+        /// <summary>Puts the chosen look on the scene's avatar, on material copies in &lt;folder&gt;/Materials_Look.</summary>
+        public static void Apply(GameObject root, string folder, string key, GenerateResult result)
+        {
+            if (string.IsNullOrEmpty(key) || key == Original) return;
+            var family = LilToonLooks.ContainsKey(key) ? ProjectShader.LilToon : PoiyomiLooks.ContainsKey(key) ? ProjectShader.Poiyomi : null;
+            var projectFamily = string.IsNullOrEmpty(ProjectShader.Family) ? ProjectShader.Poiyomi : ProjectShader.Family;
+            if (family != projectFamily)
+            {
+                result.Add(CheckSeverity.Warning, $"Shader look \"{key}\" is not one for this project's shader ({projectFamily}); materials keep their own look.");
+                return;
+            }
+
+            var lil = new Dictionary<Part, SerializedObject>();
+            Material poi = null;
+            if (family == ProjectShader.LilToon)
+            {
+                var names = LilToonLooks[key];
+                foreach (var part in new[] { Part.Skin, Part.Hair, Part.Cloth })
+                {
+                    var asset = FindAsset<ScriptableObject>(names[(int)part], "liltoon");
+                    if (asset == null) { MissingPreset(names[(int)part], result); return; }
+                    lil[part] = new SerializedObject(asset);
+                }
+            }
+            else
+            {
+                poi = FindAsset<Material>(PoiyomiLooks[key], "poiyomi");
+                if (poi == null) { MissingPreset(PoiyomiLooks[key], result); return; }
+            }
+
+            folder = folder.TrimEnd('/') + "/Materials_Look";
+            TargetSceneUtility.EnsureFolder(folder);
+            var renderers = root.GetComponentsInChildren<Renderer>(true)
+                .Where(r => r is SkinnedMeshRenderer || r is MeshRenderer).ToList();
+            var map = new Dictionary<Material, Material>();
+            var details = 0;
+            var locked = 0;
+            foreach (var r in renderers)
+            {
+                foreach (var source in r.sharedMaterials)
+                {
+                    if (source == null || map.ContainsKey(source)) continue;
+                    map[source] = null;
+                    if (ShaderFallback.IsMissing(source) || !ProjectShader.IsTarget(source.shader)) continue;
+                    // A locked Poiyomi material has its settings baked into its own shader.
+                    if (source.shader.name.StartsWith("Hidden/Locked/", StringComparison.OrdinalIgnoreCase)) { locked++; continue; }
+                    var part = PartOf(source.name, r.name);
+                    if (part == Part.Detail) { details++; continue; }
+
+                    var copy = new Material(source) { name = source.name };
+                    if (poi != null) ApplyPoiyomi(copy, poi);
+                    else ApplyLilToon(copy, lil[part]);
+                    map[source] = Save(copy, source, folder);
+                }
+            }
+            AssetDatabase.SaveAssets();
+
+            foreach (var r in renderers)
+            {
+                var mats = r.sharedMaterials;
+                var changed = false;
+                for (var i = 0; i < mats.Length; i++)
+                {
+                    if (mats[i] == null || !map.TryGetValue(mats[i], out var m) || m == null) continue;
+                    mats[i] = m;
+                    changed = true;
+                }
+                if (!changed) continue;
+                r.sharedMaterials = mats;
+                EditorUtility.SetDirty(r);
+            }
+
+            var count = map.Values.Count(m => m != null);
+            result.Add(count > 0 ? CheckSeverity.Ok : CheckSeverity.Warning,
+                $"Shader look \"{key}\" put on {count} material(s), as copies in {folder}" +
+                (details > 0 ? $"; {details} eye, brow or mouth material(s) kept as they are" : "") + ".");
+            if (locked > 0)
+                result.Add(CheckSeverity.Warning, $"{locked} locked Poiyomi material(s) kept their own look. Unlock them in the Inspector and build again to include them.");
+        }
+
+        private static void MissingPreset(string name, GenerateResult result) =>
+            result.Add(CheckSeverity.Warning, $"The preset {name} is not in this version of the shader, so materials keep their own look.");
+
+        private static Part PartOf(string materialName, string rendererName)
+        {
+            // An atlas holds skin, hair and clothes together; the clothes preset is the most neutral of the three.
+            if (materialName.StartsWith("atlas_", StringComparison.Ordinal)) return Part.Cloth;
+            foreach (var n in new[] { materialName, rendererName })
+            {
+                if (DetailName.IsMatch(n)) return Part.Detail;
+                if (HairName.IsMatch(n)) return Part.Hair;
+                if (SkinName.IsMatch(n)) return Part.Skin;
+            }
+            return Part.Cloth;
+        }
+
+        private static T FindAsset<T>(string name, string pathPart) where T : UnityEngine.Object =>
+            AssetDatabase.FindAssets(name).Select(AssetDatabase.GUIDToAssetPath)
+                .Where(p => Path.GetFileNameWithoutExtension(p) == name && p.IndexOf(pathPart, StringComparison.OrdinalIgnoreCase) >= 0)
+                .Select(AssetDatabase.LoadAssetAtPath<T>).FirstOrDefault(a => a != null);
+
+        /// <summary>One file per source material, so a rebuild updates it and two materials with one name don't mix.</summary>
+        private static Material Save(Material copy, Material source, string folder)
+        {
+            var sourcePath = AssetDatabase.GetAssetPath(source) + "/" + source.name;
+            var path = $"{folder}/{TargetSceneUtility.SafeName(source.name)}_{Hash128.Compute(sourcePath).ToString().Substring(0, 6)}.mat";
+            var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (existing == null)
+            {
+                AssetDatabase.CreateAsset(copy, path);
+                return copy;
+            }
+            copy.name = existing.name;
+            EditorUtility.CopySerialized(copy, existing);
+            EditorUtility.SetDirty(existing);
+            UnityEngine.Object.DestroyImmediate(copy);
+            return existing;
+        }
+
+        // ------------------------------------------------------------------ lilToon
+
+        private static void ApplyLilToon(Material m, SerializedObject preset)
+        {
+            // Outlines are a separate lilToon shader. Only the plain opaque and cutout ones are switched.
+            if (preset.FindProperty("outline")?.intValue == 1)
+            {
+                var name = m.shader.name == "lilToon" ? "Hidden/lilToonOutline"
+                    : m.shader.name == "Hidden/lilToonCutout" ? "Hidden/lilToonCutoutOutline" : null;
+                var outlined = name == null ? null : Shader.Find(name);
+                if (outlined != null)
+                {
+                    var queue = m.renderQueue;
+                    m.shader = outlined;
+                    m.renderQueue = queue;
+                    if (preset.FindProperty("outlineMainTex")?.boolValue == true && m.HasProperty("_OutlineTex") && m.HasProperty("_MainTex"))
+                    {
+                        m.SetTexture("_OutlineTex", m.GetTexture("_MainTex"));
+                        m.SetTextureScale("_OutlineTex", m.GetTextureScale("_MainTex"));
+                        m.SetTextureOffset("_OutlineTex", m.GetTextureOffset("_MainTex"));
+                    }
+                }
+            }
+            foreach (var (name, value) in Entries(preset, "floats")) m.SetFloat(name, value.floatValue);
+            foreach (var (name, value) in Entries(preset, "colors")) m.SetColor(name, value.colorValue);
+            foreach (var (name, value) in Entries(preset, "vectors")) m.SetVector(name, value.vector4Value);
+
+            IEnumerable<(string, SerializedProperty)> Entries(SerializedObject so, string list)
+            {
+                var array = so.FindProperty(list);
+                for (var i = 0; array != null && i < array.arraySize; i++)
+                {
+                    var e = array.GetArrayElementAtIndex(i);
+                    var name = e.FindPropertyRelative("name").stringValue;
+                    if (LilToonLookProperty.IsMatch(name) && m.HasProperty(name)) yield return (name, e.FindPropertyRelative("value"));
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ Poiyomi
+
+        /// <summary>
+        /// A Poiyomi preset is a material that tags each property it sets with "&lt;name&gt;_isPreset". Empty texture slots
+        /// are not copied, so masks stay. Screen space AO is left out: it needs a depth texture most worlds don't have.
+        /// </summary>
+        private static void ApplyPoiyomi(Material m, Material preset)
+        {
+            // Presets are saved on the Standard shader; a copy on this shader makes their values readable.
+            var values = new Material(preset) { shader = m.shader };
+            var shader = m.shader;
+            for (var i = 0; i < shader.GetPropertyCount(); i++)
+            {
+                var name = shader.GetPropertyName(i);
+                if (preset.GetTag(name + "_isPreset", false, "") != "true") continue;
+                if (name.StartsWith("_SSAO", StringComparison.Ordinal)) continue;
+                switch (shader.GetPropertyType(i))
+                {
+                    case ShaderPropertyType.Color: m.SetColor(name, values.GetColor(name)); break;
+                    case ShaderPropertyType.Vector: m.SetVector(name, values.GetVector(name)); break;
+                    case ShaderPropertyType.Texture:
+                        if (values.GetTexture(name) != null) m.SetTexture(name, values.GetTexture(name));
+                        break;
+                    default:
+                        var value = values.GetFloat(name);
+                        m.SetFloat(name, value);
+                        foreach (var (keyword, on) in Keywords(name, shader.GetPropertyAttributes(i), value))
+                        {
+                            if (on) m.EnableKeyword(keyword);
+                            else m.DisableKeyword(keyword);
+                        }
+                        break;
+                }
+            }
+            UnityEngine.Object.DestroyImmediate(values);
+        }
+
+        /// <summary>The keywords a property switches, from its shader attributes. Setting a value by script does not switch them.</summary>
+        public static IEnumerable<(string keyword, bool on)> Keywords(string property, IEnumerable<string> attributes, float value)
+        {
+            foreach (var attribute in attributes)
+            {
+                var match = KeywordAttribute.Match(attribute);
+                if (!match.Success) continue;
+                var args = match.Groups["args"].Value.Split(',').Select(a => a.Trim()).ToArray();
+                if (match.Groups["type"].Value == "KeywordEnum")
+                {
+                    for (var i = 0; i < args.Length; i++)
+                        yield return ((property + "_" + args[i]).Replace(' ', '_').ToUpperInvariant(), i == Mathf.RoundToInt(value));
+                }
+                else yield return (args[0], value > 0.5f);
+            }
+        }
+    }
+}

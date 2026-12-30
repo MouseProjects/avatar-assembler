@@ -69,10 +69,14 @@ again after a few months.
 1. In the main window, click **Browse…** next to **Avatar assets folder** and pick the folder with your
    avatar's packages.
 2. Check the **Project name** (it is made from the folder name).
-3. Pick the **Shader**: Poiyomi Toon or lilToon (both free, downloaded for you), or a paid shader you added in
-   Settings. Every material is converted to it. After the first build the shader is locked (red padlock); click the
+3. Pick the **Shader**: Poiyomi Toon or lilToon (both free, downloaded for you), **Poiyomi Pro**, or another
+   paid shader you added in Settings. Poiyomi Pro is paid and not included: Mouseembler asks for the folder with your
+   own Poiyomi Pro .unitypackage (extract it first if it came in a .zip). Every material is converted to it. After the first build the shader is locked (red padlock); click the
    padlock to change it. Mouseembler warns that two shaders in one project can cause errors and offers to remove the old
    one first, which is recommended.
+   **Look** puts one of the shader's own presets on the avatar, for example Anime for lilToon or QuickCel for Poiyomi.
+   Leave it on **As the creators made it** to change nothing. You can pick another look on any later build. A material
+   that is locked in Poiyomi keeps its own look, and so does one that a menu toggle swaps in.
 4. Optional:
    - **Outfit for the Excellent and Good scenes**: the outfit those scenes wear, or **All outfits** for a folder
      per outfit with every rank.
@@ -115,7 +119,7 @@ Open **Settings** at the top right of the main window. Changes are saved as you 
 - **Updates**: tick to check for new versions automatically, or click **Check now**.
 - **Unity**: the Unity.exe in use, **Browse…**, **Find again**, **Install Unity** and **Open Unity Hub**.
 - **Projects folder**, and whether new projects are added to the **VRChat Creator Companion / ALCOM** project list.
-- **Paid / extra shaders**: .unitypackage files of shaders you bought (for example Poiyomi Pro). They then appear in the Shader box on the main window.
+- **Paid / extra shaders**: .unitypackage files of other shaders you bought (Poiyomi Pro has its own entry in the Shader box). They then appear in the Shader box on the main window.
 - **Package versions**: leave on **Newest compatible** (recommended) or pick a specific VRChat SDK, Modular Avatar,
   AAO or Meshia version, for example to stay on one you know works.
 - **Platforms**, and **Run setup again**.

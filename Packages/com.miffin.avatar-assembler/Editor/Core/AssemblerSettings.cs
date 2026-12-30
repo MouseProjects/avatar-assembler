@@ -69,6 +69,9 @@ namespace Miffin.AvatarAssembler
         [Tooltip("The project's one toon shader (poiyomi or liltoon), set by Mouseembler. Empty: Poiyomi for missing shaders.")]
         public string projectShader = "";
 
+        [Tooltip("The look put on each scene's material copies, set by Mouseembler (see ShaderPresets). Empty or original: as the creators made them.")]
+        public string shaderPreset = "";
+
         [Tooltip("Reduce polygons at upload with Meshia to this many triangles on PC (0 = off). 70,000 is the PC Good limit.")]
         public int pcTriangleTarget = 70000;
 
