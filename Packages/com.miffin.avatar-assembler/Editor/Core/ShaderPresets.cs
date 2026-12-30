@@ -185,10 +185,10 @@ namespace Miffin.AvatarAssembler
 
         // ------------------------------------------------------------------ lilToon
 
-        private static void ApplyLilToon(Material m, SerializedObject preset)
+        private static void ApplyLilToon(Material m, SerializedObject preset, bool outline = true)
         {
             // Outlines are a separate lilToon shader. Only the plain opaque and cutout ones are switched.
-            if (preset.FindProperty("outline")?.intValue == 1)
+            if (outline && preset.FindProperty("outline")?.intValue == 1)
             {
                 var name = m.shader.name == "lilToon" ? "Hidden/lilToonOutline"
                     : m.shader.name == "Hidden/lilToonCutout" ? "Hidden/lilToonCutoutOutline" : null;
@@ -231,13 +231,14 @@ namespace Miffin.AvatarAssembler
         /// <summary>
         /// One material for skin, hair and clothes: the skin preset's shapes (the face is what people look at), with
         /// the average of the three presets' colours, so clothes don't turn pink and the face doesn't get blue lines.
-        /// No rim or backlight, as those are made for one kind of surface.
+        /// No rim or backlight, as those are made for one kind of surface, and no outline: the masks that keep lines off
+        /// the eyes and mouth are not in the atlas.
         /// </summary>
         private static void ApplyLilToonMixed(Material m, Dictionary<Part, SerializedObject> presets)
         {
             bool Shaded(SerializedObject so) =>
                 LookEntries(so, "floats").Any(e => e.name == "_UseShadow" && e.value.floatValue > 0.5f);
-            ApplyLilToon(m, Shaded(presets[Part.Skin]) ? presets[Part.Skin] : presets[Part.Cloth]);
+            ApplyLilToon(m, Shaded(presets[Part.Skin]) ? presets[Part.Skin] : presets[Part.Cloth], outline: false);
             var colors = presets.Values.SelectMany(so => LookEntries(so, "colors"))
                 .Select(e => (e.name, color: e.value.colorValue)).ToLookup(e => e.name, e => e.color);
             foreach (var group in colors)
