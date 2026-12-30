@@ -37,8 +37,9 @@ UNDER = 0.006             # of avatar height: a foot or stocking this close unde
 CLEAR = 0.0015            # and is kept at least this far under it
 PEAKS = 60                # points of a face kept in place because a blend shape moves them furthest
 FINE = 0.0012             # of avatar height: strips and specks of another colour thinner than this, such as a mouth line
-FINE_POINTS = 200         # are kept, up to this many points per face, the mouth first
+FINE_POINTS = 300         # are kept, up to this many points per face, the mouth first
 MOUTH_GAP = 0.001         # how far lips may be from where they were while the mouth is open
+LID_POINTS = 60           # points held where the eyelids meet when the eyes close
 LINE_ERROR = 0.0001       # and their outline may move this much
 MIN_TRIANGLES = 60        # tiny pieces are not worth cutting
 # Shares of the avatar's height (0.01 is 1.4 cm on a 1.4 m avatar):
@@ -259,6 +260,7 @@ def prepare(info, s):
 # ---------------------------------------------------------------- lines drawn on a face
 
 VISEME = re.compile(r"(?:^|[^a-z])v[_.]?(aa|ih|ou|oh|e)$|^(あ|い|う|え|お)$|^jawOpen$", re.IGNORECASE)
+BLINK = re.compile(r"blink|wink|eye_?s?_?close|まばたき|ウィンク|ウインク", re.IGNORECASE)
 
 
 def face_share(w):
@@ -435,12 +437,18 @@ def keep_lines(w, height):
     mouth = [moves[np.unique(w.tri[tris])].mean() > 0.5 for _, _, tris in pieces]
     line = max((len(p[2]) for p, m in zip(pieces, mouth) if m), default=0)
 
+    centers = [w.world[np.unique(w.tri[tris])] for _, _, tris in pieces]
+    lips = [c for c, m, p in zip(centers, mouth, pieces) if m and len(p[2]) >= line * 0.2]
+    lips = segments_tree(np.concatenate(lips).tolist()) if lips else None
+
     def order(k):
         """The mouth line first, then small marks (the nose), then the rest: bits inside the mouth, eyes and brows."""
         thickness, length, tris = pieces[k]
         if mouth[k]:
             return 0 if len(tris) >= line * 0.2 else 2, -len(tris)
-        return 1 if length < 5 * FINE * height else 2, thickness
+        if length < 5 * FINE * height:               # the nose before the many slivers around the eyes
+            return 1, lips.find(centers[k].mean(axis=0).tolist())[2] if lips else thickness
+        return 2, thickness
 
     faces = {t: (tuple(p), tuple(c)) for t, (p, c) in enumerate(zip(w.tri.tolist(), w.corner.tolist()))}
     around = [[] for _ in range(len(w.pos))]
@@ -452,6 +460,9 @@ def keep_lines(w, height):
     for k in sorted(range(len(pieces)), key=order):
         kind = order(k)[0]
         points = straighten(pieces[k][2], poses, LINE_ERROR * height / w.scale, faces, around, kept)
+        if kind == 0:
+            # The skin right beside the line too: it would cut across the corners of the open mouth.
+            points = points | {p for v in points for t in around[v] if t in faces for p in faces[t][0]}
         if kind == 1:
             # A mark can lie on the skin as a piece of its own. The skin right around it stays too, or it would cover it.
             near = {i for p in points for _, i, _ in spots.find_range(w.pos[p].tolist(), SPECK * height / w.scale)}
@@ -477,7 +488,7 @@ def keep_lines(w, height):
     return n
 
 
-def importance_of(w, detail_bones):
+def importance_of(w, detail_bones, height):
     """1 where cuts show most: hands, and skin that moves with blend shapes (mouth, eyes)."""
     s, n = w.source, len(w.source.pos)
     value = np.zeros(n, "f4")
@@ -496,11 +507,45 @@ def importance_of(w, detail_bones):
             moved[index[np.linalg.norm(dpos, axis=1) > limit]] += 1
         value = np.maximum(value, np.clip(moved / 6.0, 0, 1) * face)
         face = np.broadcast_to(face, n)
-        w.peaks = np.unique(np.r_[peaks_of(w, limit, face), w.lines])
+        w.peaks = np.unique(np.r_[peaks_of(w, limit, face), lids_of(w, face, height), w.lines])
     value = value[w.vertex]
     w.bonus = 1.0 + 1.5 * float(value[w.tri].mean())       # a face or a hand gets a bigger share of the limit than a sleeve
     value[w.seams] = 1.0     # edges of trims, eyes and other textures: they show when they move
     return value
+
+
+def lids_of(w, face, height):
+    """Points along both eyelids where they meet when the eyes close. Without them the white of the eye shows through."""
+    s, held = w.source, []
+    unit = w.scale / height
+    for i, frame in enumerate(w.info.get("shapeFrames", [])):
+        index, dpos, _ = s.shapes[i]
+        if not BLINK.search(frame.get("shape", "")) or len(index) == 0:
+            continue
+        d = np.zeros((len(s.pos), 3), "f4")
+        d[index] = dpos
+        d = d[w.vertex] * (face[w.vertex] > 0.5)[:, None]
+        far = np.linalg.norm(d, axis=1) * unit
+        closed = w.pos + d
+        upper = np.flatnonzero(far > 0.002)
+        lower = np.flatnonzero((face[w.vertex] > 0.5) & (far < 0.5 * far.max()))
+        if len(upper) == 0 or len(lower) == 0:
+            continue
+        tree = segments_tree(closed[lower].tolist())
+        meet = []
+        for v in upper.tolist():
+            _, k, gap = tree.find(closed[v].tolist())
+            u = int(lower[k])
+            # Together now, apart while the eye is open.
+            if gap * unit < 0.001 and np.linalg.norm(w.pos[u] - w.pos[v]) * unit > max(0.002, 0.5 * far[v]):
+                meet.append((gap, v, u))
+        for _, v, u in sorted(meet):
+            for p in (v, u):
+                if len(held) < LID_POINTS and (not held or np.linalg.norm(w.pos[held] - w.pos[p], axis=1).min() * unit > 0.002):
+                    held.append(p)
+    if held:
+        log(f"{w.info['name']}: {len(held)} points held where the eyelids meet")
+    return np.array(held, "i8")
 
 
 def peaks_of(w, limit, face):
@@ -1054,7 +1099,7 @@ def main(job_path):
         small = len(w.tri) <= MIN_TRIANGLES
         lowest[id(w)] = 1.0 if small else 0.0
         if not small:
-            build(w, importance_of(w, w.info["detailBones"]))
+            build(w, importance_of(w, w.info["detailBones"], height))
 
     results = {}
     for number, (slack, everyone, floor) in enumerate(ROUNDS):

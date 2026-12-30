@@ -263,7 +263,7 @@ def test_untouched():
     for name, s, _ in avatar() + fussy_clothes() + double_sided_face():
         info = {"name": name, "prop": False, "detailBones": [], "uvChannels": [{"size": 2}]}
         w = oa.prepare(info, s)
-        oa.build(w, oa.importance_of(w, []))
+        oa.build(w, oa.importance_of(w, [], 1.6))
         w.object.data.calc_loop_triangles()
         bad, gap, why = oa.check(w, w.object, 1.6, 1.0)
         assert not bad.any(), f"{name}: {bad.sum()} points fail before any reduction: {why}"
@@ -372,6 +372,35 @@ def test_mouth_line(share):
             assert 0.85 < left < 1.15 and width > 0.97 and off < 0.0003, name
 
 
+def test_blink(share):
+    """Two eyelids, both rolled inward, that meet along a curve when the eye closes: both keep enough points along it to stay
+    together. (A real face at a low rank showed the white of the eye there; this clean one never does.)"""
+    curve = lambda x: 1.45 + 0.006 * np.cos(x / 0.015 * np.pi / 2)
+    # From the skin to the rim and then back into the head.
+    lid = lambda up: lambda u, v: np.c_[0.03 * (u - 0.5), np.where(v < 0.7, -0.1 + 0.4 * (0.03 * (u - 0.5)) ** 2, -0.1 + 0.02 * (v - 0.7)),
+                                        curve(0.03 * (u - 0.5)) - 0.012 * (1 - up) + (0.03 if up else -0.03) * np.maximum(0, 0.7 - v)]
+    s = surface([grid(lid(1), 60, 60, False), grid(lid(0), 43, 50, False)], two_bones(1, 2, 1.0), [
+        lambda pos, k=k: (np.arange(61 * 61), np.c_[np.zeros((61 * 61, 2)), -0.012 * np.clip(1 - (pos[:61 * 61, 2] - curve(pos[:61 * 61, 0])) / 0.018, 0, 1)] * (1 if k == 0 else 0.1), np.zeros((61 * 61, 3))) for k in range(8)])
+    s.names = ["vrc.blink"] + [f"other_{k}" for k in range(7)]
+    coat = grid(around(lambda u, v: 0.2 + 0.02 * np.sin(12 * np.pi * u), lambda v: v), 160, 100, True)
+    meshes = [("Eyes", s, False), ("Coat", surface([coat], two_bones(0, 1, 0.5)), False)]
+    o = run(meshes, int(sum(len(m.tris) for _, m, _ in meshes) * share))[1][0]
+    pos = o.pos.astype("f8")
+    pos[o.shapes[0][0]] += o.shapes[0][1]
+    tree = BVHTree.FromPolygons(pos.tolist(), o.tris.tolist())
+    # Straight ahead through the line where the lids meet: skin must be there, not the eye behind it.
+    x = np.linspace(-0.0145, 0.0145, 200)
+    shows = [tree.ray_cast(Vector((a, -0.2, b)), Vector((0, 1, 0)))[0] is None for d in (-0.0001, 0.0001) for a, b in zip(x, curve(x) - 0.012 + d)]
+    print(f"blink at {share:.0%} ({len(s.tris):,} -> {len(o.tris):,}): the eye shows through at {np.mean(shows):.1%} of the closed lids")
+    # Both rims keep points at a steady distance, so that neither can cut a corner the other one follows.
+    for name, rim in (("upper", curve(x)), ("lower", curve(x) - 0.012)):
+        on = o.pos[(np.abs(o.pos[:, 2] - np.interp(o.pos[:, 0], x, rim)) < 2e-4) & (np.abs(o.pos[:, 1] + 0.1) < 2e-4)]
+        apart = max(np.abs(on[:, 0] - a).min() for a in x) * 2 if len(on) else 1
+        print(f"  {name} lid: {len(on)} points along the rim, at most {apart * 1000:.1f} mm apart")
+        assert apart < 0.0055, name
+    assert np.mean(shows) < 0.01
+
+
 def test_layers(share):
     """A foot in a stocking in a shoe with a lining, under 1 mm apart. The reduced shoe is dented by 2 mm on one side, as
     real ones are: the inner ones show then, and may not once the step that keeps them under it has run."""
@@ -458,7 +487,7 @@ def test_mixed(share):
 
 TESTS = {
     "untouched": test_untouched, "70000": lambda: test(70000), "32000": lambda: test(32000), "14000": lambda: test(14000),
-    "face": lambda: (test_face(0.35), test_face(0.16)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
+    "face": lambda: (test_face(0.35), test_face(0.16)), "blink": lambda: (test_blink(0.12), test_blink(0.03)), "mouth": lambda: (test_mouth_line(0.17), test_mouth_line(0.08)),
     "layers": lambda: (test_layers(0.2), test_layers(0.06)),
     "mixed": lambda: test_mixed(0.07),
     "fussy": lambda: (test_fussy(0.4), test_fussy(0.18)),
