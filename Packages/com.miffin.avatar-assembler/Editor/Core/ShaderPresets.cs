@@ -47,7 +47,9 @@ namespace Miffin.AvatarAssembler
             @"eye(?!patch|wear)|iris|pupil|brow(?!n)|(?<![fs])lash|mouth|teeth|tongue|tears|目|瞳|眉|睫|まつげ|口|歯|舌",
             RegexOptions.IgnoreCase);
         private static readonly Regex HairName = new Regex(
-            @"hair(?![ _-]?(pin|clip|band|acc|ribbon|tie))|bangs|ahoge|髪", RegexOptions.IgnoreCase);
+            @"hair(?![ _-]?(pin|clip|band|acc|ribbon|tie))|bangs|ahoge|髪|" +
+            // Animal ears and tails are fur, which the hair preset suits best.
+            @"(?<![a-z])ears?(?![a-z])|(?<!de)tail(?!or)|耳(?!飾)|しっぽ|尻尾", RegexOptions.IgnoreCase);
         private static readonly Regex SkinName = new Regex(
             @"skin|body(?!suit|[ _-]?(suit|harness|chain))|(?<!sur)face|head(?!phone|band|set|dress|gear)|顔|体|肌|素体", RegexOptions.IgnoreCase);
 
