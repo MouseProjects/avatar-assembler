@@ -6,11 +6,12 @@ using UnityEngine;
 namespace Miffin.AvatarAssembler
 {
     /// <summary>
-    /// Finds bits of skin that were left behind on their own when the skin around them was deleted (toe tips inside a
-    /// shoe). They go only when clothes are around them on nearly every side: toes in an open shoe stay.
+    /// Finds small bits of skin that were left behind on their own when the skin around them was deleted (toe tips and
+    /// nails inside a shoe). They go only when clothes are around them on nearly every side: toes in an open shoe stay.
     /// </summary>
     public static class CutOffPieces
     {
+        private const float PieceSize = 0.05f;    // of the mesh: anything bigger matters and stays
         private const int Samples = 40;           // points looked at per piece
         private const float PieceOpen = 0.08f;    // of all rays of a piece that may get out
         private const float PointOpen = 0.3f;     // of one point's rays: more, and that point can be seen
@@ -26,21 +27,27 @@ namespace Miffin.AvatarAssembler
             // Unity stores a point several times at a texture seam: the same place counts as joined.
             var ids = new Dictionary<Vector3, int>();
             var spot = points.Select(p => ids.TryGetValue(p, out var id) ? id : ids[p] = ids.Count).ToArray();
-            var before = Pieces(tris, spot, ids.Count, _ => true);
             var after = Pieces(tris, spot, ids.Count, t => keep[t]);
+            var gone = Enumerable.Range(0, count).Where(t => !keep[t]).SelectMany(t => new[] { tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2] })
+                .Select(i => points[i]).Distinct().ToList();
+            if (gone.Count == 0) return drop;
 
-            var kept = Enumerable.Range(0, count).Where(t => keep[t]).ToList();
-            var sizeBefore = Enumerable.Range(0, count).GroupBy(t => before[spot[tris[t * 3]]]).ToDictionary(g => g.Key, g => g.Count());
-            foreach (var whole in kept.GroupBy(t => before[spot[tris[t * 3]]]))
+            foreach (var piece in Enumerable.Range(0, count).Where(t => keep[t]).GroupBy(t => after[spot[tris[t * 3]]]))
             {
-                var parts = whole.GroupBy(t => after[spot[tris[t * 3]]]).Select(g => g.ToList()).OrderByDescending(g => g.Count).ToList();
-                if (parts.Sum(p => p.Count) == sizeBefore[whole.Key]) continue;      // nothing was deleted from it
-                foreach (var part in parts)
-                    // The main part of a body is never a leftover, nor is anything of a size that matters.
-                    if (part.Count < sizeBefore[whole.Key] * 0.1f && Enclosed(points, tris, part, cloth, reach))
-                        foreach (var t in part) drop[t] = true;
+                var part = piece.ToList();
+                // Nails and the like were never joined to the skin around them, so being near what went is enough.
+                if (part.Count < count * PieceSize && Near(points, tris, part, gone, reach / 2) && Enclosed(points, tris, part, cloth, reach))
+                    foreach (var t in part) drop[t] = true;
             }
             return drop;
+        }
+
+        private static bool Near(Vector3[] points, int[] tris, List<int> part, List<Vector3> gone, float reach)
+        {
+            foreach (var t in part)
+                foreach (var g in gone)
+                    if ((points[tris[t * 3]] - g).sqrMagnitude <= reach * reach) return true;
+            return false;
         }
 
         private static int[] Pieces(int[] tris, int[] spot, int spots, Func<int, bool> use)
