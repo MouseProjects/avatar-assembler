@@ -47,3 +47,7 @@ nothing below has been clicked through in a real editor yet.
 - Any red Console errors (copy the first one in full).
 - Packages whose type or base was guessed wrong, with their file names, so the rules improve.
 - Whether the suggested prefab was the right one.
+
+## Leftover skin inside shoes
+
+`dotnet run` in `tests/skin` checks, without Unity, which cut-off bits of skin are dropped (closed shoes) and which stay (open toes, sandals). Needs the .NET 8 SDK.
