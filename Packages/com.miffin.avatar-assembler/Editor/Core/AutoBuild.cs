@@ -51,6 +51,11 @@ namespace Miffin.AvatarAssembler
             public string vrmCompanionVersion = "1.0";
             /// <summary>Author name written into the VRM files.</summary>
             public string vrmAuthor = "";
+            /// <summary>
+            /// The person's own Marshmallow PB packages (chest physics), main package first, then the avatar
+            /// preset packs. Empty = the tick box is off, and the avatar keeps its own chest PhysBones.
+            /// </summary>
+            public List<string> marshmallowPackages = new List<string>();
         }
 
         [Serializable]
@@ -157,6 +162,12 @@ namespace Miffin.AvatarAssembler
                     plan.avatars.Add(planned);
                 }
 
+                if (config.marshmallowPackages != null && config.marshmallowPackages.Count > 0)
+                {
+                    PrepareMarshmallow(config.marshmallowPackages);
+                    foreach (var pkg in config.marshmallowPackages) queue.Add(pkg, "Marshmallow PB " + Path.GetFileName(pkg));
+                }
+
                 File.WriteAllText(PlanPath, JsonUtility.ToJson(plan, true));
                 Log($"Planned {plan.avatars.Count} avatar(s), {plan.avatars.Sum(a => a.parts.Count)} part(s); importing {queue.packages.Count} package(s).");
                 var skipped = queue.DropAlreadyImported();
@@ -169,6 +180,25 @@ namespace Miffin.AvatarAssembler
                 Debug.LogException(e);
                 Fail(e.Message);
             }
+        }
+
+        /// <summary>
+        /// Its author asks to remove the old folder before importing another version. The old one is moved out of
+        /// Assets rather than deleted, because physics presets saved by hand live inside it.
+        /// </summary>
+        private static void PrepareMarshmallow(List<string> packages)
+        {
+            var installed = Directory.Exists(Path.Combine(Application.dataPath, "marshmallow_PB"));
+            if (installed && ImportQueue.WasImported(packages[0])) return;
+            var names = new HashSet<string>(packages.Select(Path.GetFileName), StringComparer.OrdinalIgnoreCase);
+            ImportQueue.ForgetImported(names.Contains);
+            if (!installed) return;
+            var backup = Path.Combine(Dir, "marshmallow_PB_old_" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            Directory.CreateDirectory(Dir);
+            FileUtil.MoveFileOrDirectory("Assets/marshmallow_PB", backup);
+            FileUtil.DeleteFileOrDirectory("Assets/marshmallow_PB.meta");
+            AssetDatabase.Refresh();
+            Log($"Marshmallow PB: another version is being imported; the old folder was moved to {backup}.");
         }
 
         [Serializable]
@@ -213,6 +243,8 @@ namespace Miffin.AvatarAssembler
                 }
                 return dropped;
             }
+
+            public static bool WasImported(string path) => LoadImported().keys.Contains(Key(path));
 
             /// <summary>Forgets imported packages whose file name matches, so they are imported again if picked later.</summary>
             public static void ForgetImported(Func<string, bool> match)
@@ -307,6 +339,7 @@ namespace Miffin.AvatarAssembler
                 var config = LoadConfig();
                 LibraryIndex.UseProjectLocalIndex();
                 AssemblerSettings.instance.faceTracking = config.faceTracking;
+                AssemblerSettings.instance.marshmallow = config.marshmallowPackages != null && config.marshmallowPackages.Count > 0;
                 AssemblerSettings.instance.projectShader = config.shaderFamily ?? "";
                 SetupVrchatLayers();
                 if (!string.IsNullOrEmpty(config.shaderFamily))

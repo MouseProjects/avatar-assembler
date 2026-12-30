@@ -76,6 +76,11 @@ again after a few months.
 4. Optional:
    - **Outfit for the Excellent and Good scenes**: the outfit those scenes wear, or **All outfits** for a folder
      per outfit with every rank.
+   - **Marshmallow chest physics**: needs your own copy of [Marshmallow PB](https://booth.pm/ja/items/4511536) (paid).
+     The first time you tick it, pick the file you downloaded or the folder it is in; pick the folder if you also have the
+     additional preset packs. Goes in the Poor and Full scenes only, because it uses 18 PhysBones. Without a preset for
+     your avatar it is fitted automatically, so try it in Play mode before uploading. Marshmallow PB's licence does not
+     allow selling or sharing an avatar with it inside.
    - **Set up face and eye tracking**: only does something if the avatar has face tracking blendshapes.
    - **Limit texture sizes** (on by default): main textures at most 1024, normal maps, masks and alpha maps at most 256.
 4. **Performance ranks**: tick the ranks you want a scene for (Excellent, Good, Medium, Poor, Full). Ranked scenes
@@ -119,6 +124,7 @@ Open **Settings** at the top right of the main window. Changes are saved as you 
 - **Package versions**: leave on **Newest compatible** (recommended) or pick a specific VRChat SDK, Modular Avatar,
   AAO or Meshia version, for example to stay on one you know works.
 - **Platforms**, and **Run setup again**.
+- **Marshmallow PB**: where your copy is.
 - **VRM export**: the author name written into VRM files, and the VRM version the AI companion app reads
   (VRM 1.0 by default, or 0.x for older apps).
 

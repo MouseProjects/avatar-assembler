@@ -50,6 +50,11 @@ $FreeShaders = [ordered]@{
     'liltoon'      = @{ Label = 'lilToon (free)'; Package = 'jp.lilxyzw.liltoon'; Family = 'liltoon' }
 }
 
+# Marshmallow PB (chest physics, by wataameya) is a paid Booth asset. Mouseembler never ships or downloads it: the
+# person points at their own copy, and the build imports it from there. The link is where it is sold.
+$MarshmallowUrl = 'https://booth.pm/ja/items/4511536'
+$MarshmallowName = 'marshmallow|marshmello|mashumaro|ましゅまろ|マシュマロ'
+
 function Get-ShaderFamily([string]$choice) {
     if ($FreeShaders.Contains($choice)) { return $FreeShaders[$choice].Family }
     $n = [IO.Path]::GetFileName($choice).ToLowerInvariant()
@@ -104,6 +109,7 @@ function Get-AppSettings {
         packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'; textureLimits = $true
         ranks = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
         vrmApps = @(); vrmCompanionVersion = '1.0'; vrmAuthor = ''
+        marshmallow = $false; marshmallowPath = ''
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -433,6 +439,65 @@ function Install-UniVrm([string]$projectDir, $pins) {
 }
 
 # A new, empty Unity project: Unity fills in the rest of ProjectSettings the first time it opens it.
+# ---------------------------------------------------------------- Marshmallow PB (the person's own copy)
+
+function Get-NameVersion([string]$name) {
+    if ($name -match '(\d+(?:\.\d+)+)') { try { return [version]$Matches[1] } catch { } }
+    if ($name -match '(?i)v(?:er)?[\s_.]*(\d+)') { return [version]"$($Matches[1]).0" }
+    return [version]'0.0'
+}
+
+# The .unitypackage files at the chosen location (a file or a folder), main package first, then the additional
+# avatar presets. Zips are unpacked into Mouseembler's own data folder; the originals are only read.
+# Returns @{ Main; Presets; Error }.
+function Get-MarshmallowPackages([string]$location) {
+    $none = @{ Main = ''; Presets = @(); Error = '' }
+    if (-not $location) { $none.Error = 'No Marshmallow PB location is set.'; return $none }
+    if (-not (Test-Path -LiteralPath $location)) { $none.Error = "Marshmallow PB was not found at $location."; return $none }
+    $item = Get-Item -LiteralPath $location
+    if ($item.PSIsContainer) {
+        $files = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -File -ErrorAction SilentlyContinue)
+        # In a folder of its own every package counts; in a mixed folder only the ones named for it.
+        if ($item.Name -notmatch $MarshmallowName) { $files = @($files | Where-Object { $_.FullName.Substring($item.FullName.Length) -match $MarshmallowName }) }
+    } else {
+        $files = @($item) + @(Get-ChildItem -LiteralPath $item.DirectoryName -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -ne $item.FullName -and $_.Name -match $MarshmallowName })
+    }
+    $packages = New-Object System.Collections.Generic.List[object]
+    foreach ($f in $files) {
+        if ($f.Extension -eq '.unitypackage') { $packages.Add([pscustomobject]@{ Path = $f.FullName; Label = $f.Name }) }
+        elseif ($f.Extension -eq '.zip') {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            try {
+                $dest = Join-Path $DataDir ("marshmallow\{0}-{1}" -f ($f.BaseName -replace '[^\w\-.]', '_'), $f.Length)
+                $archive = [IO.Compression.ZipFile]::OpenRead($f.FullName)
+                try {
+                    foreach ($e in $archive.Entries) {
+                        if (-not $e.Name -or [IO.Path]::GetExtension($e.Name) -ne '.unitypackage') { continue }
+                        New-Item -ItemType Directory -Force $dest | Out-Null
+                        # Only the file name is used, so an entry can't be written outside the folder.
+                        $out = Join-Path $dest ($e.Name -replace '[\\/:*?"<>|]', '_')
+                        if (-not (Test-Path -LiteralPath $out) -or (Get-Item -LiteralPath $out).Length -ne $e.Length) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }
+                        $packages.Add([pscustomobject]@{ Path = $out; Label = $e.Name })
+                    }
+                } finally { $archive.Dispose() }
+            } catch { $none.Error = "Could not read $($f.Name): $($_.Exception.Message)" }
+        }
+    }
+    $isPreset = 'preset|プリセット|追加|additional|vol\W*\d|dlc'
+    $newest = { param($list) $list | Sort-Object @{ Expression = { Get-NameVersion $_.Label }; Descending = $true } | Select-Object -First 1 }
+    $main = & $newest @($packages | Where-Object { $_.Label -notmatch $isPreset })
+    if (-not $main) {
+        if (-not $none.Error) { $none.Error = "No Marshmallow PB .unitypackage (or a .zip holding it) was found at $location." }
+        return $none
+    }
+    # The newest version of each preset pack.
+    $presets = @($packages | Where-Object { $_.Label -match $isPreset } |
+        Group-Object { ($_.Label.ToLowerInvariant() -replace '(?<!vol\W*)(?<!\d)v(er)?[\s_.]*\d+(\.\d+)*', '') } |
+        ForEach-Object { (& $newest $_.Group).Path } | Sort-Object)
+    return @{ Main = $main.Path; Presets = $presets; Error = '' }
+}
+
 function New-UnityProject([string]$projectDir) {
     foreach ($d in 'Assets', 'Packages', 'ProjectSettings') { New-Item -ItemType Directory -Force (Join-Path $projectDir $d) | Out-Null }
     $template = Join-Path $VccDir 'VRCTemplates\Avatar'
@@ -522,12 +587,19 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
     [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
     [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true, [string[]]$ranks = @(),
-    [string[]]$vrmApps = @()) {
+    [string[]]$vrmApps = @(), [string]$marshmallowPath = '') {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
     $unity = Find-Unity $unityPath
     Write-Step "Unity $(Get-UnityExeVersion $unity) at $unity"
+    $marshmallow = @()
+    if ($marshmallowPath) {
+        $mp = Get-MarshmallowPackages $marshmallowPath
+        if ($mp.Error) { throw "$($mp.Error) Pick it again in Settings > Marshmallow PB, or untick Marshmallow chest physics." }
+        $marshmallow = @($mp.Main) + @($mp.Presets)
+        Write-Step "Marshmallow chest physics: $((($marshmallow | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))"
+    }
     if (-not (Test-UnityLicense)) { Write-Step "  No Unity licence found on this PC. If the build stops, sign in to Unity Hub and add a free Personal licence." }
 
     if (Test-Path (Join-Path $projectDir 'ProjectSettings')) {
@@ -624,6 +696,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         vrmApps      = $vrmApps
         vrmCompanionVersion = $(if ($appSettings.vrmCompanionVersion) { [string]$appSettings.vrmCompanionVersion } else { '1.0' })
         vrmAuthor    = [string]$appSettings.vrmAuthor
+        marshmallowPackages = @($marshmallow)
     }
     if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits (a scene for each ticked rank): $($comboOutfits -join ' + ')" }
     if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }

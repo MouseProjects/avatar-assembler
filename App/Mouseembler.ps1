@@ -38,7 +38,9 @@ param(
     # Which scenes to build, comma separated (Excellent,Good,Medium,Poor,Full). Empty means all.
     [string]$Ranks = '',
     # VRM files to make, comma separated: vseeface, companion. One .vrm per outfit for each.
-    [string]$Vrm = ''
+    [string]$Vrm = '',
+    # Set up Marshmallow PB chest physics from your own copy: its .unitypackage or .zip, or the folder it is in.
+    [string]$Marshmallow = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,7 +68,8 @@ if ($Run) {
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
         $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent) @(if ($Ranks) { $Ranks -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } }) `
-            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } })
+            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } }) `
+            -marshmallowPath $Marshmallow
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
     } catch {
@@ -303,6 +306,46 @@ function Select-Folder([string]$start) {
 
 function Show-Message([string]$text, [string]$buttons = 'OK') {
     [System.Windows.Forms.MessageBox]::Show($text, $AppName, $buttons)
+}
+
+# ---------------------------------------------------------------- Marshmallow PB (the person's own copy)
+
+# Remembers a picked file or folder if Marshmallow PB is really in it. Returns $true when it was saved.
+function Set-MarshmallowPath([string]$path) {
+    if (-not $path) { return $false }
+    $found = Get-MarshmallowPackages $path
+    if ($found.Error) { Show-Message "$($found.Error)`r`n`r`nPick the Marshmallow PB .unitypackage or .zip you downloaded from Booth, or the folder it is in." | Out-Null; return $false }
+    $settings.marshmallowPath = $path; Save-Settings
+    return $true
+}
+
+function Select-MarshmallowFile {
+    $d = New-Object System.Windows.Forms.OpenFileDialog
+    $d.Title = 'Pick your Marshmallow PB package'; $d.Filter = 'Marshmallow PB (*.unitypackage;*.zip)|*.unitypackage;*.zip'
+    if ($d.ShowDialog() -eq 'OK') { return $d.FileName }
+    return $null
+}
+
+# Asks where Marshmallow PB is, or offers to buy it. Returns $true once a working location is saved.
+function Show-MarshmallowPrompt {
+    $f = New-AppForm 'Marshmallow chest physics' 620 236
+    $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $t = New-Text $f 'Where is your copy of Marshmallow PB?' 20 18 'text'; $t.Font = $FontCard
+    $m = New-Text $f ('Pick the file you downloaded from Booth (.unitypackage or .zip), or the folder it is in. A folder also picks up the ' +
+        'additional avatar presets. Mouseembler remembers it; you can change it later in Settings.') 20 48 'muted'
+    $m.AutoSize = $false; $m.Size = New-Object System.Drawing.Size(580, 40)
+    $file = New-Btn $f 'Choose file…' 20 98 140 34 'primary'
+    $folder = New-Btn $f 'Choose folder…' 170 98 140 34
+    $n = New-Text $f 'Don''t have it? It is a paid asset by wataameya, sold on Booth. Buy and download it there, then pick it here.' 20 150 'muted'
+    $n.AutoSize = $false; $n.Size = New-Object System.Drawing.Size(580, 20)
+    $buy = New-Btn $f 'Buy it on Booth…' 20 180 180 34
+    $cancel = New-Btn $f 'Cancel' 500 180 100 34
+    $file.Add_Click({ if (Set-MarshmallowPath (Select-MarshmallowFile)) { $f.DialogResult = 'OK' } })
+    $folder.Add_Click({ if (Set-MarshmallowPath (Select-Folder $settings.marshmallowPath)) { $f.DialogResult = 'OK' } })
+    # The window stays open, so the file can be picked once it is bought and downloaded.
+    $buy.Add_Click({ Start-Process $MarshmallowUrl })
+    $cancel.Add_Click({ $f.DialogResult = 'Cancel' })
+    return ($f.ShowDialog() -eq 'OK')
 }
 
 # ---------------------------------------------------------------- Unity install worker (used by setup and settings)
@@ -617,6 +660,17 @@ function Show-Settings {
     $vv.Add_SelectedIndexChanged({ $settings.vrmCompanionVersion = if ($vv.SelectedIndex -eq 1) { '0.x' } else { '1.0' }; Save-Settings })
     $c.Controls.Add($vv)
 
+    # Marshmallow PB: where the person's own copy is.
+    $c = New-Card $f 'Marshmallow PB (chest physics)' 20 1160 680 116
+    $mBox = New-Box $c ([string]$settings.marshmallowPath) 16 46 432; $mBox.ReadOnly = $true
+    $mFile = New-Btn $c 'File…' 456 44 100
+    $mFolder = New-Btn $c 'Folder…' 564 44 100
+    New-Text $c 'Your own copy; nothing from it is included in Mouseembler.' 16 84 'muted' | Out-Null
+    $mBuy = New-Btn $c 'Buy it on Booth…' 456 78 208
+    $mFile.Add_Click({ if (Set-MarshmallowPath (Select-MarshmallowFile)) { $mBox.Text = $settings.marshmallowPath } })
+    $mFolder.Add_Click({ if (Set-MarshmallowPath (Select-Folder $settings.marshmallowPath)) { $mBox.Text = $settings.marshmallowPath } })
+    $mBuy.Add_Click({ Start-Process $MarshmallowUrl })
+
     $f.Add_FormClosed({ Update-MainInfo })
     [void]$f.ShowDialog()
 }
@@ -673,7 +727,7 @@ $lockBtn.Font = New-Object System.Drawing.Font('Segoe UI Emoji', 11)
 $cardS.Controls.Add($lockBtn)
 $lockNote = New-Text $cardS '' 488 62 'muted' ($W - 504)
 $tip = New-Object System.Windows.Forms.ToolTip
-$card2 = New-Card $body 'Outfits' 20 282 $W 282
+$card2 = New-Card $body 'Outfits' 20 282 $W 310
 New-Text $card2 'Outfit for the Excellent and Good scenes (worn all the time there; the base''s own clothes are removed), or All outfits' 16 44 'muted' | Out-Null
 $outfitBox = New-Object System.Windows.Forms.ComboBox
 $outfitBox.DropDownStyle = 'DropDownList'; $outfitBox.Location = New-Object System.Drawing.Point(16, 66); $outfitBox.Width = $W - 32; $outfitBox.Anchor = 'Top,Left,Right'
@@ -688,9 +742,28 @@ $texBox.Text = 'Limit texture sizes (main 1024, normal maps / masks 256)'; $texB
 $texBox.Location = New-Object System.Drawing.Point(480, 102); $texBox.Checked = [bool]$settings.textureLimits
 $texBox.Add_CheckedChanged({ $settings.textureLimits = $texBox.Checked; Save-Settings })
 $card2.Controls.Add($texBox)
-New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 134 'muted' | Out-Null
+$mpbBox = New-Object System.Windows.Forms.CheckBox
+$mpbBox.Text = 'Marshmallow chest physics (needs your own copy of Marshmallow PB)'; $mpbBox.AutoSize = $true
+$mpbBox.Location = New-Object System.Drawing.Point(16, 130); $mpbBox.Checked = [bool]$settings.marshmallow
+$card2.Controls.Add($mpbBox)
+$mpbNote = New-Text $card2 '' 480 132 'muted' ($W - 496)
+function Update-MarshmallowNote {
+    $p = [string]$settings.marshmallowPath
+    $mpbNote.Text = if (-not $p) { 'Asks for the file when you tick it.' } elseif (Test-Path -LiteralPath $p) { "Using $(Split-Path -Leaf $p) (change in Settings)" } else { 'File not found; pick it again in Settings.' }
+    $tip.SetToolTip($mpbNote, $p)
+}
+Update-MarshmallowNote
+$mpbBox.Add_CheckedChanged({
+    # The first tick (or one after the file moved) asks for the location, or offers to buy it.
+    if ($mpbBox.Checked -and (-not $settings.marshmallowPath -or -not (Test-Path -LiteralPath $settings.marshmallowPath))) {
+        if (-not (Show-MarshmallowPrompt)) { $mpbBox.Checked = $false; return }
+    }
+    $settings.marshmallow = $mpbBox.Checked; Save-Settings
+    Update-MarshmallowNote
+})
+New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 162 'muted' | Out-Null
 $comboList = New-Object System.Windows.Forms.CheckedListBox
-$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 156); $comboList.Size = New-Object System.Drawing.Size(($W - 32), 110)
+$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 184); $comboList.Size = New-Object System.Drawing.Size(($W - 32), 110)
 $comboList.Anchor = 'Top,Left,Right'
 $card2.Controls.Add($comboList)
 $comboList.Add_ItemCheck({
@@ -703,7 +776,7 @@ $comboList.Add_ItemCheck({
 $comboList.Add_SelectedIndexChanged({ $comboList.BeginInvoke([Action]{ $comboList.ClearSelected() }) | Out-Null })
 
 # Performance ranks card: which scenes to make.
-$cardR = New-Card $body 'Performance ranks' 20 576 $W 118
+$cardR = New-Card $body 'Performance ranks' 20 604 $W 118
 New-Text $cardR 'A scene is made for each ticked rank. Ranked scenes drop whatever they need to reach that rank; Full keeps everything.' 16 42 'muted' ($W - 32) | Out-Null
 $comboNote = New-Text $cardR 'Combined outfits get a scene per ticked rank too. Hidden outfits still count, so they may fall a little short.' 16 92 'muted' ($W - 32)
 $comboNote.Visible = $false
@@ -723,7 +796,7 @@ foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
 }
 
 # VRM card: VRM files for apps outside VRChat. VRM has no menus, so each outfit becomes its own file.
-$cardV = New-Card $body 'VRM export' 20 706 $W 100
+$cardV = New-Card $body 'VRM export' 20 734 $W 100
 New-Text $cardV 'Make a .vrm for each outfit (and the base''s own clothes), with MToon materials, expressions and spring bones. Saved in the project''s VRM Exports folder.' 16 42 'muted' ($W - 32) | Out-Null
 $vrmBoxes = [ordered]@{}
 $vx = 16
@@ -743,13 +816,13 @@ foreach ($app in $VrmAppInfo.Keys) {
 $vrmNote = New-Text $cardV 'Author name and the companion app''s VRM version are in Settings.' ($vx + 20) 70 'muted' ($W - $vx - 36)
 
 # Build row
-$buildBtn = New-Btn $body 'Build avatar project' 20 818 220 44 'primary'
+$buildBtn = New-Btn $body 'Build avatar project' 20 846 220 44 'primary'
 $buildBtn.Font = $FontCard
-$openBtn = New-Btn $body 'Open in Unity' 250 818 160 44
+$openBtn = New-Btn $body 'Open in Unity' 250 846 160 44
 $openBtn.Enabled = $false
 
 # Progress card
-$card3 = New-Card $body 'Progress' 20 876 $W 330
+$card3 = New-Card $body 'Progress' 20 904 $W 330
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($progress)
@@ -768,6 +841,7 @@ $body.Add_Resize({
 })
 
 function Update-MainInfo {
+    Update-MarshmallowNote
     if (Get-Command Update-ShaderList -ErrorAction SilentlyContinue) { Update-ShaderList; Update-ShaderLock }
     $u = try { Find-Unity $settings.unityPath } catch { $null }
     $info.Text = "Projects go in $($settings.projectsFolder)  ·  " + $(if ($u) { "Unity $(Get-UnityExeVersion $u)" } else { 'Unity not found (Settings)' }) +
@@ -978,6 +1052,13 @@ $buildBtn.Add_Click({
     # VRM only: the Full scene is still made, as the VRChat version of the same avatar.
     if ($ranks.Count -eq 0) { $ranks = @('Full') }
 
+    if ($mpbBox.Checked) {
+        # Checked before the long build starts, in case the file was moved or deleted since.
+        $mp = Get-MarshmallowPackages $settings.marshmallowPath
+        if ($mp.Error -and -not (Show-MarshmallowPrompt)) { return }
+        Update-MarshmallowNote
+    }
+
     $name = if ($nameBox.Text) { $nameBox.Text } else { (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
     $script:lastProject = Join-Path $settings.projectsFolder $name
     $script:logFile = Join-Path $env:TEMP ("Mouseembler-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
@@ -995,6 +1076,7 @@ $buildBtn.Add_Click({
     elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }
     if ($faceBox.Checked) { $argsList += '-FaceTracking' }
     if (-not $texBox.Checked) { $argsList += '-NoTextureLimits' }
+    if ($mpbBox.Checked) { $argsList += '-Marshmallow'; $argsList += "`"$($settings.marshmallowPath.TrimEnd('\'))`"" }
     $argsList += '-Ranks'; $argsList += ($ranks -join ',')
     if ($vrmApps.Count) { $argsList += '-Vrm'; $argsList += ($vrmApps -join ',') }
     if ($comboList.CheckedItems.Count -ge 2) {

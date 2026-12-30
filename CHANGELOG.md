@@ -3,6 +3,22 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [Unreleased]
+
+### Added
+- **Marshmallow chest physics** (tick box in the Outfits section), using your own copy of
+  [Marshmallow PB](https://booth.pm/ja/items/4511536), a paid asset by wataameya. The first tick asks for the file or
+  folder and remembers it (change it in Settings > Marshmallow PB); a button opens the Booth page if you don't have it.
+  Nothing from Marshmallow PB is included in Mouseembler.
+  - Build Avatar imports it with its additional preset packs and sets it up: with the avatar's own preset when there is
+    one (Kaguya, for example), otherwise fitted to the breast bones and chest mesh.
+  - It replaces the chest PhysBones of the avatar and its outfits in that scene only.
+  - It uses 18 PhysBones, so it goes in the **Poor** and **Full** scenes. Excellent, Good and Medium scenes keep the
+    avatar's own chest PhysBones. PC VRChat only; VRM files are not affected.
+
+### Fixed
+- Rank measurements no longer count objects tagged EditorOnly, which the upload leaves out.
+
 ## [1.6.1] - 2026-12-16
 
 ### Changed

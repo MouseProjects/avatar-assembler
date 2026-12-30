@@ -26,6 +26,7 @@ AAO Avatar Optimizer and Meshia from their own package repositories, and can ins
    - a chosen outfit worn in the Excellent and Good scenes,
    - **All outfits**: a folder per outfit with a scene for every rank,
    - **Combined outfits**: 2 or 3 outfits on one avatar, switched in the menu,
+   - **Marshmallow chest physics** from your own copy of Marshmallow PB (paid, sold on Booth; not included),
    - VRChat face and eye tracking set up from the SDK's built-in Face Tracking,
    - **VRM export**: a `.vrm` per outfit for VSeeFace (VRM 0.x) and the AI companion app (VRM 1.0), with MToon
      materials, expressions, visemes and spring bones (UniVRM).

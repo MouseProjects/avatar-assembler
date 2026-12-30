@@ -71,6 +71,11 @@ namespace Miffin.AvatarAssembler
         public IAvatarTarget target;
         public List<PlacedPart> parts = new List<PlacedPart>();
         public GenerateResult result;
+
+        // Physics a tool adds at upload (chest physics, for example): the rank budgets leave room for it.
+        public int reservedPhysBones, reservedPhysBoneTransforms, reservedColliders, reservedCollisionChecks;
+        /// <summary>Components the budgets must not remove.</summary>
+        public HashSet<UnityEngine.Component> keep = new HashSet<UnityEngine.Component>();
     }
 
     /// <summary>
