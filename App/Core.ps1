@@ -556,9 +556,16 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
     $unityArgs = @('-batchmode', '-projectPath', "`"$projectDir`"", '-executeMethod', $method, '-logFile', "`"$log`"")
     if ($quit) { $unityArgs = @('-quit') + $unityArgs }
-    $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
+    if ($env:MOUSEEMBLER_UNITY_CLI) {
+        # Unity's terms let AI agents run the editor only through Unity's own command line tool, so test builds that an
+        # agent starts set this to its path. It adds -batchmode, -quit and the project path itself.
+        $unityArgs = @('run', "`"$projectDir`"", '--non-interactive', '--timeout', ($timeoutMinutes * 60), '--', '-executeMethod', $method, '-logFile', "`"$log`"")
+        $p = Start-Process $env:MOUSEEMBLER_UNITY_CLI -ArgumentList $unityArgs -PassThru -NoNewWindow
+    } else {
+        $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
+    }
     $null = $p.Handle
-    $deadline = (Get-Date).AddMinutes($timeoutMinutes)
+    $deadline = (Get-Date).AddMinutes($timeoutMinutes + 1)
     $lastStatus = ''
     $readNew = {
         # Reads only what Unity added to its log since last time; the log grows to tens of MB.
