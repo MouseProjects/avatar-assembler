@@ -244,7 +244,9 @@ namespace Miffin.AvatarAssembler.VRChat
         {
             FindBreastBones(ctx.root.transform, animator, parts, out left, out right);
             if (left == null || right == null) { how = "no breast bones"; return false; }
-            var place = setup.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "marshmallow_PB_L");
+            // The prefab also holds a dummy of the same name, for counting PhysBones. Marshmallow PB reads only this one.
+            var place = setup.GetComponentsInChildren<Transform>(true)
+                .FirstOrDefault(t => t.name == "marshmallow_PB_L" && t.parent != null && t.parent.name == "For Unsupported Avatar");
             if (place == null) { how = "its setup prefab has changed in this version"; return false; }
 
             // It sits along the breast: origin at the chest side, forward out through the tip. The right side is
