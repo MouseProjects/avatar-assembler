@@ -87,6 +87,8 @@ namespace Miffin.AvatarAssembler
         public class Plan
         {
             public List<PlannedAvatar> avatars = new List<PlannedAvatar>();
+            /// <summary>Extra parts that go on no avatar, each with the reason, for the report.</summary>
+            public List<string> leftOut = new List<string>();
         }
 
         private static string Dir => Path.Combine(Directory.GetParent(Application.dataPath).FullName, "AvatarAssembler");
@@ -128,7 +130,8 @@ namespace Miffin.AvatarAssembler
                 Log($"Found {index.items.Count} packages in {config.assetsFolder}");
 
                 var queue = new ImportQueue();
-                RegisterExtraParts(config, index);
+                var plan = new Plan();
+                var picked = RegisterExtraParts(config, index, plan.leftOut);
 
                 if (!string.IsNullOrEmpty(config.removeShaderFamily))
                 {
@@ -145,7 +148,6 @@ namespace Miffin.AvatarAssembler
                 var families = new HashSet<string>(userShaders.Select(ShaderFamily).Where(f => f != null));
 
                 var items = Deduplicate(index.items);
-                var plan = new Plan();
                 var byBase = items.Where(i => i.kind == AssetKind.Base)
                     .GroupBy(b => b.bases.FirstOrDefault() ?? b.DisplayName, StringComparer.OrdinalIgnoreCase)
                     .Select(g => g.OrderByDescending(VersionOf).ThenByDescending(i => i.lastWriteUtcTicks).First())
@@ -171,9 +173,11 @@ namespace Miffin.AvatarAssembler
                     if (family != null) families.Add(family);
                 }
 
+                var mainAvatars = PartAssignment.Main(byBase);
+                var withoutPrefab = new HashSet<LibraryItem>();
                 foreach (var b in byBase)
                 {
-                    var id = b.bases.FirstOrDefault() ?? b.DisplayName;
+                    var id = PartAssignment.IdOf(b);
                     var planned = new PlannedAvatar { baseId = id, baseItem = b.relativePath };
                     Log($"Base {id}: {b.relativePath}");
                     PackageImporter.Prepare(b, InnerFor(b, id), out var basePkgs);
@@ -184,14 +188,9 @@ namespace Miffin.AvatarAssembler
                     // Hair packages come in only when picked under Extra parts, where they can replace the base's own.
                     foreach (var part in items.Where(i => (i.kind == AssetKind.Outfit || i.kind == AssetKind.Accessory) && i.partMode != PartMode.Skip))
                     {
-                        var forThis = part.bases.Count == 0
-                            ? byBase.Count == 1
-                            : part.bases.Contains(id, StringComparer.OrdinalIgnoreCase);
-                        // Picked by hand: a part made for another avatar still goes on when this is the only one.
-                        if (!forThis && part.partMode != PartMode.FullOnly && byBase.Count == 1) forThis = true;
-                        if (!forThis) continue;
+                        if (!PartAssignment.GoesOn(part, id, mainAvatars, picked.Contains(part))) continue;
                         var prefabs = PackageImporter.Prepare(part, InnerFor(part, id), out var partPkgs);
-                        if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); noPrefab.Add(part); continue; }
+                        if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); noPrefab.Add(part); withoutPrefab.Add(part); continue; }
                         parts.Add((part, partPkgs));
                         planned.parts.Add(part.relativePath);
                     }
@@ -206,6 +205,11 @@ namespace Miffin.AvatarAssembler
                     }
                     plan.avatars.Add(planned);
                 }
+
+                foreach (var part in picked.Where(p => items.Contains(p) && !plan.avatars.Any(a => a.parts.Contains(p.relativePath))))
+                    plan.leftOut.Add($"{part.fileName}: " + (withoutPrefab.Contains(part) ? "no prefab or model found inside"
+                        : $"made for {string.Join(", ", part.bases)}, and this build has {string.Join(", ", mainAvatars)}"));
+                foreach (var l in plan.leftOut) Log("WARNING: extra part left out: " + l);
 
                 if (config.marshmallowPackages != null && config.marshmallowPackages.Count > 0)
                 {
@@ -232,15 +236,17 @@ namespace Miffin.AvatarAssembler
         /// <summary>
         /// Puts the picked add-ons in the index with the person's choice on each. The index is saved with the choices, so the generate stage reads them from there.
         /// </summary>
-        private static void RegisterExtraParts(Config config, LibraryIndex index)
+        /// <returns>The picked parts that are to be used (not the skipped ones).</returns>
+        private static HashSet<LibraryItem> RegisterExtraParts(Config config, LibraryIndex index, List<string> leftOut)
         {
+            var picked = new HashSet<LibraryItem>();
             foreach (var i in index.items) { i.partMode = PartMode.FullOnly; i.partSlots = PartSlot.None; }
             // Parts from other folders that are no longer picked.
             index.items.RemoveAll(i => !string.IsNullOrEmpty(i.absolutePath));
             foreach (var extra in config.extraParts ?? new List<ExtraPart>())
             {
                 var item = LibraryScanner.AddExternal(index, extra.path);
-                if (item == null) { Log("Extra part not found, left out: " + extra.path); continue; }
+                if (item == null) { leftOut.Add(extra.path + ": file not found"); continue; }
                 item.partSlots = PartSlots.Parse(extra.slots);
                 switch ((extra.mode ?? "").ToLowerInvariant())
                 {
@@ -250,11 +256,13 @@ namespace Miffin.AvatarAssembler
                     default: item.partMode = PartMode.SideBySide; break;
                 }
                 item.kind = AssetKind.Accessory;
+                picked.Add(item);
                 Log($"Extra part: {item.fileName} ({PartSlots.Label(item.partSlots)}, " +
                     (item.partMode == PartMode.Replace ? "replaces the avatar's own)" : item.partMode == PartMode.FullOnly ? "Full scene only)" : "side by side)"));
             }
             RegisterMaterialNeighbours(index);
             LibraryIndex.Replace(index);
+            return picked;
         }
 
         /// <summary>
@@ -527,6 +535,7 @@ namespace Miffin.AvatarAssembler
                 string openScene = null;
                 var openSceneIsRank = false;
                 var scenes = 0;
+                foreach (var l in plan.leftOut) report.AppendLine("WARNING: extra part left out: " + l + ".");
                 MoveAddOnsToAvatars(plan, report);
                 foreach (var planned in plan.avatars)
                 {

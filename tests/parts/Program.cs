@@ -155,5 +155,24 @@ Check("bra top and skirt", UnderwearNames.BroughtBy(new[] { "NeolBra", "Skirt" }
 Check("bikini", UnderwearNames.BroughtBy(new[] { "Bikini" }), Underwear.Both);
 Check("bikini bottom", UnderwearNames.BroughtBy(new[] { "bikini_bottom" }), Underwear.Bottom);
 
+// Which avatar a part goes on.
+var kaguya = Item("Kaguya/Kaguya_v1.2.unitypackage", AssetKind.Base, "Kaguya");
+var karin = Item("Karin/Karin.unitypackage", AssetKind.Base, "Karin");
+var addOn = Item("Kaguya/Model/ka ru mi R18Part V1.0.unitypackage", AssetKind.Base);
+var unknown = Item("New/New avatar.unitypackage", AssetKind.Base);
+var usbTail = Item("Extra parts/1/USB-C tail.unitypackage", AssetKind.Accessory);
+var karinEars = Item("Extra parts/1/Ears_Karin.unitypackage", AssetKind.Accessory, "Karin");
+string On(LibraryItem part, bool picked, params LibraryItem[] avatars) =>
+    string.Join(",", avatars.Select(PartAssignment.IdOf).Where(id => PartAssignment.GoesOn(part, id, PartAssignment.Main(avatars), picked)));
+Check("picked part, one avatar and a body add-on", On(usbTail, true, kaguya, addOn), "Kaguya");
+Check("part from the avatar folder, same", On(usbTail, false, kaguya, addOn), "Kaguya");
+Check("order makes no difference", On(usbTail, true, addOn, kaguya), "Kaguya");
+Check("only an unknown avatar", On(usbTail, false, unknown), PartAssignment.IdOf(unknown));
+Check("picked part, two avatars", On(usbTail, true, kaguya, karin, addOn), "Kaguya,Karin");
+Check("unpicked part, two avatars: unclear", On(usbTail, false, kaguya, karin), "");
+Check("part goes on the avatar it names", On(karinEars, true, kaguya, karin), "Karin");
+Check("picked part for another avatar, one avatar", On(karinEars, true, kaguya, addOn), "Kaguya");
+Check("unpicked part for another avatar", On(karinEars, false, kaguya, addOn), "");
+
 Console.WriteLine(failed == 0 ? "All part checks passed." : $"{failed} check(s) failed.");
 return failed == 0 ? 0 : 1;
