@@ -47,7 +47,7 @@ namespace Miffin.AvatarAssembler
             // Distances scale with the avatar (6 mm on a 1.4 m avatar).
             var height = Math.Max(0.5f, smrs.Select(r => r.bounds.max.y).DefaultIfEmpty(1.4f).Max() - ctx.root.transform.position.y);
             var reach = 0.006f * height / 1.4f;
-            LiftTightClothes(ctx, rank, bodies, toggled, reach);
+            LiftTightClothes(ctx, rank, bodies, toggled, height, reach);
             if (candidates.Count == 0) return;
 
             // One by one: two pieces of clothing can slide apart, so each has to hide the skin on its own.
@@ -126,7 +126,7 @@ namespace Miffin.AvatarAssembler
         /// avatar), which makes up for what flatter triangles lose around a leg. Parts that lie under another piece of the
         /// same outfit stay where they are.
         /// </summary>
-        private static void LiftTightClothes(AssembleContext ctx, RankBudget rank, List<SkinnedMeshRenderer> bodies, HashSet<string> toggled, float reach)
+        private static void LiftTightClothes(AssembleContext ctx, RankBudget rank, List<SkinnedMeshRenderer> bodies, HashSet<string> toggled, float height, float reach)
         {
             var tight = ctx.root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
                 .Where(r => r.sharedMesh != null && !IsEditorOnly(r.transform) &&
@@ -142,25 +142,27 @@ namespace Miffin.AvatarAssembler
             var lifted = new List<string>();
             foreach (var r in tight)
             {
-                var (verts, normals) = Baked(r);
+                var verts = Baked(r).verts;
                 var source = r.sharedMesh;
-                var mn = source.normals;
-                if (mn.Length != verts.Length || verts.Length == 0) continue;
-                // +1: over the skin and facing out; -1: a lining that faces it; 0: not close over the skin.
-                var side = new int[verts.Length];
-                Parallel.For(0, verts.Length, i => side[i] = OverSkin(verts[i], normals[i], skin, reach));
+                if (verts.Length == 0) continue;
+                // Where the skin right under each point faces; zero where the cloth isn't close over skin. The cloth's own
+                // normals won't do: thin bows have them on all sides and would swell up.
+                var move = new Vector3[verts.Length];
+                Parallel.For(0, verts.Length, i => move[i] = OverSkin(verts[i], skin, reach));
                 // Only what hugs the body as a whole: a collar that touches the neck isn't a stocking.
-                if (side.Count(x => x != 0) < 0.6f * verts.Length) continue;
+                if (move.Count(x => x != Vector3.zero) < 0.6f * verts.Length) continue;
                 var others = tight.Where(o => o != r && worn[o] == worn[r]).Select(o => grids[o]).ToList();
                 Parallel.For(0, verts.Length, i =>
                 {
-                    if (side[i] != 0 && others.Any(g => IsCovered(verts[i], g, reach))) side[i] = 0;
+                    if (move[i] != Vector3.zero && others.Any(g => IsCovered(verts[i], g, reach))) move[i] = Vector3.zero;
                 });
+                LoosePieces.KeepSmallWhole(verts, source.triangles, move, 0.1f * height);
+                if (move.All(x => x == Vector3.zero)) continue;
                 var mesh = UnityEngine.Object.Instantiate(source);
                 mesh.name = source.name + "_" + rank.name;
                 var mv = mesh.vertices;
-                var scale = Mathf.Max(1e-6f, r.transform.lossyScale.x);
-                for (var i = 0; i < mv.Length; i++) mv[i] += mn[i].normalized * (side[i] * 0.4f * reach / scale);
+                var toMesh = ToMesh(r, mv.Length);
+                for (var i = 0; i < mv.Length; i++) mv[i] += toMesh(i).MultiplyVector(move[i] * (0.4f * reach));
                 mesh.vertices = mv;
                 mesh.RecalculateBounds();
                 TargetSceneUtility.EnsureFolder(folder);
@@ -176,11 +178,12 @@ namespace Miffin.AvatarAssembler
             ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: on a copy, moved {string.Join(", ", lifted)} out a little from the skin, so it doesn't poke through them.");
         }
 
-        private static int OverSkin(Vector3 v, Vector3 n, Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> skin, float reach)
+        /// <summary>The way the nearest skin faces, or zero when the point isn't close over skin.</summary>
+        private static Vector3 OverSkin(Vector3 v, Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> skin, float reach)
         {
             var c = Cell(v, reach);
             var best = reach * reach;
-            var side = 0;
+            var facing = Vector3.zero;
             for (var x = -1; x <= 1; x++)
             for (var y = -1; y <= 1; y++)
             for (var z = -1; z <= 1; z++)
@@ -191,10 +194,22 @@ namespace Miffin.AvatarAssembler
                     var d = v - p;
                     if (d.sqrMagnitude > best || Vector3.Dot(d, sn) < -reach * 0.25f) continue;
                     best = d.sqrMagnitude;
-                    side = Vector3.Dot(n, sn) >= 0 ? 1 : -1;
+                    facing = sn;
                 }
             }
-            return side;
+            return facing;
+        }
+
+        /// <summary>From the assembled avatar back to the mesh as it is stored, for each point by its strongest bone.</summary>
+        private static Func<int, Matrix4x4> ToMesh(SkinnedMeshRenderer r, int count)
+        {
+            var own = r.transform.worldToLocalMatrix;
+            var weights = r.sharedMesh.boneWeights;
+            var bind = r.sharedMesh.bindposes;
+            var bones = r.bones;
+            if (weights.Length != count || bones.Length == 0) return _ => own;
+            var back = bones.Select((b, i) => b != null && i < bind.Length ? (b.localToWorldMatrix * bind[i]).inverse : own).ToArray();
+            return i => weights[i].boneIndex0 < back.Length ? back[weights[i].boneIndex0] : own;
         }
 
         /// <summary>The worn clothes that always hide what is under them, as triangle corners in world space.</summary>
