@@ -41,6 +41,7 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - Skin that clothes delete anyway, such as feet in shoes, is taken out before reducing, so its triangles go to visible parts.
 - Bits of skin left behind inside closed shoes by that are removed too. Toes in open shoes stay.
 - Small bows, straps and badges no longer leave holes in the skin around them: skin under clothes goes only where it can't be seen past their edge, and never on the face.
+- Stockings that start switched off sit a little further from the skin in ranked scenes, so the leg doesn't show through them when they are put on.
 - Hair strands no longer turn into dark streaks: large triangles in hair are also checked for how they catch the light.
 - Thin lines and marks on a face, such as a drawn mouth line, are kept in every rank.
 - The points that open the mouth and close the eyes furthest stay exactly where they were, at every rank.

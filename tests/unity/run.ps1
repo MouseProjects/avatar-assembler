@@ -1,12 +1,13 @@
 param([Parameter(Mandatory)]$Clone,[Parameter(Mandatory)]$Commit,[Parameter(Mandatory)]$ProjectsFolder,[Parameter(Mandatory)]$ProjectName,
-  [Parameter(Mandatory)]$Assets,[Parameter(Mandatory)]$Out,[Parameter(Mandatory)]$Python,[string]$More='',[string]$Ranks='Excellent,Good,Poor,Full',
+  [Parameter(Mandatory)]$Assets,[Parameter(Mandatory)]$Out,[Parameter(Mandatory)]$Python,[string]$More='',[string[]]$Folders=@($Assets),   # the folders hash.py was given for before.txt
+  [string]$Ranks='Excellent,Good,Poor,Full',
   # Unity's command line tool. An AI agent may start Unity only through it, never Unity.exe directly.
   [Parameter(Mandatory)]$UnityCli)
 $proj=Join-Path $ProjectsFolder $ProjectName
-# Unity or Mouseembler builds that this script did not start. Always wrapped in @(): a single result has no Count in PowerShell 5.1.
+# -ceq: Unity Hub's helper is called unity.exe. Unity or Mouseembler builds that this script did not start. Always wrapped in @(): a single result has no Count in PowerShell 5.1.
 function Others { $all=@(Get-CimInstance Win32_Process); $up=@{}; foreach($q in $all){ $up[[int]$q.ProcessId]=[int]$q.ParentProcessId }
-  @($all | ? { $_.Name -eq 'Unity.exe' -or ($_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'Mouseembler\.ps1.* -Run ') } | ? { $x=[int]$_.ProcessId; $mine=$false; for($i=0;$i -lt 12 -and $x;$i++){ if($x -eq $PID){ $mine=$true; break }; $x=$up[$x] }; -not $mine }) }
-function Show($o){ $o | % { "  $($_.ProcessId) $($_.CreationDate) $($_.CommandLine)" } }
+  @($all | ? { $_.Name -ceq 'Unity.exe' -or ($_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'Mouseembler\.ps1.* -Run ') } | ? { $x=[int]$_.ProcessId; $mine=$false; for($i=0;$i -lt 12 -and $x;$i++){ if($x -eq $PID){ $mine=$true; break }; $x=$up[$x] }; -not $mine }) }
+function Show($o){ $o | % { "  $($_.ProcessId) $($_.CreationDate) $($_.CommandLine -replace '(-(?:accessToken|hubSessionId)\s+)\S+','$1<removed>')" } }
 function WaitLogged($p){ while(-not $p.WaitForExit(60000)){ $x=@(Others); if($x.Count){ "[$(Get-Date -f HH:mm:ss)] ALSO RUNNING ($($x.Count)):"; Show $x } } }
 $at=(git -C $Clone log -1 --format=%h); if($at -ne $Commit -or (git -C $Clone status --short)){ "clone is at $at or changed"; exit 6 }
 if(-not (Test-Path "$PSScriptRoot\before.txt")){ 'no fingerprint yet: run hash.py first'; exit 7 }
@@ -38,6 +39,6 @@ for($try=1;$try -le 2;$try++){
 Remove-Item "$proj\Assets\Editor\BlenderCheck*.cs","$proj\Assets\Editor\BlenderCheck*.cs.meta" -ErrorAction SilentlyContinue
 if(Test-Path "$Out\snapshot.log"){ Select-String "$Out\snapshot.log" -Pattern '^\[BC\]|error CS|^\w*Exception' | % Line | Select -Unique -First 500 }
 "pictures: $(@(Get-ChildItem $Out -Filter *.png).Count)"
-& $Python -I "$PSScriptRoot\hash.py" "$Out\after.txt" $Assets
+& $Python -I "$PSScriptRoot\hash.py" "$Out\after.txt" $Folders
 & $Python -I "$PSScriptRoot\cmp.py" "$PSScriptRoot\before.txt" "$Out\after.txt"
 exit $code
