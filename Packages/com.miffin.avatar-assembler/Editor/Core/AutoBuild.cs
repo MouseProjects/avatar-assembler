@@ -416,6 +416,7 @@ namespace Miffin.AvatarAssembler
                 if (target == null) { Fail("The VRChat Avatars SDK is missing from the project."); return; }
 
                 var report = new StringBuilder();
+                var problems = new List<string>();
                 string openScene = null;
                 var openSceneIsRank = false;
                 var scenes = 0;
@@ -516,8 +517,9 @@ namespace Miffin.AvatarAssembler
                                 Log($"{rank.name} {c.severity}: {c.message}");
                             var errors = result.checks.Where(c => c.severity == CheckSeverity.Error).ToList();
 
-                            if (!rank.Unlimited && !string.IsNullOrEmpty(result.scenePath) && errors.Count == 0)
-                                BakeScene(recipe.AvatarName, result.scenePath, rank.name);
+                            // Also when a part failed: an unbaked scene looks nothing like what gets uploaded.
+                            var unbaked = !rank.Unlimited && !string.IsNullOrEmpty(result.scenePath) &&
+                                          !BakeScene(recipe.AvatarName, result.scenePath, rank.name);
                             var measured = Measure(recipe.AvatarName);
                             var label = RankContext.SceneTag == null ? rank.name : $"{RankContext.SceneTag} / {rank.name}";
                             var line = $"{label,-10} {result.scenePath}  ->  measured {measured?.overall ?? "not measured"}";
@@ -528,6 +530,9 @@ namespace Miffin.AvatarAssembler
                             foreach (var c in result.checks.Where(c => c.message.StartsWith("Blender", StringComparison.Ordinal)))
                                 report.AppendLine("             " + c.message);
                             foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);
+                            if (unbaked) report.AppendLine("             WARNING: this scene could not be baked, so it does not show the finished avatar. It is still optimised at upload.");
+                            foreach (var problem in errors.Select(e => e.message).Concat(unbaked ? new[] { "not baked" } : new string[0]))
+                                problems.Add($"WARNING: {label}: {problem}");
 
                             if (!string.IsNullOrEmpty(result.scenePath)) scenes++;
                             if ((string.Equals(rank.name, config.openRank, StringComparison.OrdinalIgnoreCase) && !openSceneIsRank) || openScene == null)
@@ -555,6 +560,7 @@ namespace Miffin.AvatarAssembler
                     Fail("No scene could be made. The lines above say why.");
                     return;
                 }
+                if (problems.Count > 0) report.Insert(0, string.Join(Environment.NewLine, problems) + Environment.NewLine + Environment.NewLine);
                 report.AppendLine("Scenes keep every original mesh; PhysBone trimming, polygon reduction and AAO merging");
                 report.AppendLine("are applied in each scene's setup and at upload. Open a scene, log in to the VRChat SDK,");
                 report.AppendLine("pick the avatar in the Builder and upload.");
@@ -729,13 +735,13 @@ namespace Miffin.AvatarAssembler
         /// real rank. The generated meshes and animators go in a Baked folder next to the scene. The imported
         /// avatar files are not touched; the Full scene stays editable.
         /// </summary>
-        private static void BakeScene(string avatarName, string scenePath, string rankName)
+        private static bool BakeScene(string avatarName, string scenePath, string rankName)
         {
             var measurer = TargetRegistry.Measurer;
-            if (measurer == null) return;
+            if (measurer == null) return false;
             var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             var root = scene.GetRootGameObjects().FirstOrDefault(g => g.name == avatarName);
-            if (root == null) return;
+            if (root == null) return false;
             var folder = $"{Path.GetDirectoryName(scenePath).Replace('\\', '/')}/Baked_{Path.GetFileNameWithoutExtension(scenePath)}";
             AssetDatabase.DeleteAsset(folder);
             try
@@ -745,11 +751,13 @@ namespace Miffin.AvatarAssembler
                 EditorSceneManager.MarkSceneDirty(scene);
                 EditorSceneManager.SaveScene(scene);
                 Log($"{rankName}: baked the finished avatar into the scene (assets in {folder}).");
+                return true;
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
                 Log($"{rankName}: could not bake the scene ({e.Message}); it still optimises at upload.");
+                return false;
             }
         }
 
