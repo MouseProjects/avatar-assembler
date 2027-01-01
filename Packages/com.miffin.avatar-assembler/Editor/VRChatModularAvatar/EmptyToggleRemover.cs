@@ -16,6 +16,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
         public void Process(AssembleContext ctx)
         {
             if (RankContext.Current == null || RankContext.Current.Unlimited) return;
+            var removed = 0;
             foreach (var p in ctx.parts)
             {
                 if (p.instance == null || p.part.kind != AssetKind.Accessory) continue;
@@ -28,10 +29,13 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                     if (toggle.GetComponent<ModularAvatarMenuItem>() == null || toggle.transform.IsChildOf(p.instance.transform)) continue;
                     var menu = toggle.transform.parent;
                     Object.DestroyImmediate(toggle.gameObject);
+                    removed++;
                     if (menu != null && menu != ctx.root.transform && menu.childCount == 0 && menu.GetComponent<ModularAvatarMenuItem>() != null)
                         Object.DestroyImmediate(menu.gameObject);
                 }
             }
+            if (removed > 0)
+                ctx.result.Add(CheckSeverity.Ok, $"Accessories menu: {removed} toggle(s) taken out again, because their accessories were left out of this scene.");
         }
     }
 }

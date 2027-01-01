@@ -18,8 +18,9 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - The first two go in every ticked rank. When a rank runs out of triangles, side by side parts count as props and are
   left out first; replacement parts count as the avatar itself.
 - Ears, tails, wings and glasses without a full armature now follow the head, chest or hips. One not made for the avatar
-  is fitted to it: ears go where its own were, glasses in front of its eyes at the width of its face, and a tail starts
+  is fitted to it: standing ears go on top of its head, glasses in front of its eyes at the width of its face, and a tail starts
   at its back. The report says what was moved and asks you to check it.
+- The report names an outfit's solid pieces that an extra part runs through, such as a stuffed toy on the back.
 - From a set (ears with a tail and bows, for example) only what you picked is used.
 - **Shader looks.** Next to the shader there is now a **Look**. The looks are the presets the shader's own authors ship
   with it: Anime, Illustration, Soft with outlines and Standard for lilToon; lilToon style, QuickToon, QuickCel and

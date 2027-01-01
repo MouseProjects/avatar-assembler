@@ -177,7 +177,7 @@ namespace Miffin.AvatarAssembler
                 var itsHead = OwnBone(part, out var which);
                 var height = itsHead != null && which == HumanBodyBones.Head ? shape.In(itsHead.position).y : 0f;
                 var scale = height > 0.5f && height < 2f ? Mathf.Clamp(shape.head.y / height, 0.6f, 1.6f) : 1f;
-                fit = PartFit.OnHead(Points(biggest).Select(shape.In).ToList(), scale, shape.earRoot, shape.onHead, shape.head, shape.k);
+                fit = PartFit.OnHead(Points(biggest).Select(shape.In).ToList(), scale, height > 0f ? shape.In(itsHead.position) : (Vector3?)null, shape.earRoot, shape.onHead, shape.head, shape.k);
             }
             else if (slots == PartSlot.Tail) fit = PartFit.OnBack(points, root, shape.tailStart ?? shape.In(bone.position) + Vector3.up * (0.02f * shape.k), shape.body, shape.k);
             else if (slots == PartSlot.Wings) fit = PartFit.OnBack(points, null, shape.In(bone.position), shape.body, shape.k);
@@ -216,7 +216,7 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>Every drawn point of the part, in world space.</summary>
-        private static IEnumerable<Vector3> Points(GameObject part) =>
+        internal static IEnumerable<Vector3> Points(GameObject part) =>
             part.GetComponentsInChildren<Renderer>(true).Where(r => !PropRules.IsEditorOnly(r.transform)).SelectMany(Points);
 
         private static IEnumerable<Vector3> Points(Renderer r)

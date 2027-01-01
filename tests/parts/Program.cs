@@ -188,6 +188,8 @@ List<Vector3> Ball(Vector3 c, Vector3 r)
 }
 // Skin up to 1.1507 and 0.0846 forward, 0.148 wide at the eyes; hair 2 cm over it.
 var skull = Ball(new Vector3(0, 1.055f, 0.0107f), new Vector3(0.074f, 0.0957f, 0.0739f));
+// As on a real face: far more points low on the face than on top of the head.
+for (var i = 0; i < 20000; i++) skull.Add(new Vector3(0.07f * Mathf.Sin(i * 0.37f), 1.01f + 0.06f * (i % 101) / 100f, 0.0107f + 0.07f * Mathf.Abs(Mathf.Cos(i * 0.37f))));
 var withHair = skull.Concat(Ball(new Vector3(0, 1.055f, 0.0107f), new Vector3(0.094f, 0.1157f, 0.0939f))).ToList();
 
 // Mouse ears: made for a head bone at 1.2136, |x| 0.038 to 0.155, y 1.2526 to 1.3774.
@@ -195,15 +197,31 @@ var mouse = new List<Vector3>();
 foreach (var side in new[] { -1f, 1f }) mouse.AddRange(Ball(new Vector3(side * 0.0965f, 1.315f, -0.0277f), new Vector3(0.0585f, 0.0624f, 0.01f)));
 foreach (var ownRoot in new Vector3?[] { new Vector3(-0.0387f, 1.1143f, 0.0361f), null })
 {
-    var e = PartFit.OnHead(mouse, 1.0096f / 1.2136f, ownRoot, withHair, headAt, k).Value;
+    var e = PartFit.OnHead(mouse, 1.0096f / 1.2136f, new Vector3(0, 1.2136f, 0), ownRoot, withHair, headAt, k).Value;
     var on = mouse.Select(e.Apply).ToList();
     var foot = on.OrderBy(p => p.y).First();
     bool InHair(Vector3 p) => Mathf.Pow(p.x / 0.094f, 2) + Mathf.Pow((p.y - 1.055f) / 0.1157f, 2) + Mathf.Pow((p.z - 0.0107f) / 0.0939f, 2) < 1f;
     Check("the foot of the ears is in the hair", InHair(foot) || on.Where(p => p.y < foot.y + 0.02f).Any(InHair), true);
     Check("most of the ears shows", on.Count(p => !InHair(p)) > 0.6f * on.Count, true);
-    Check("ears don't float over the head", foot.y < 1.15f && foot.y > eyesAt.y, true);
+    Check("standing ears are on top, also when her own hang", foot.y > 1.09f && on.Max(p => p.y) > 1.2f, true);
     Check("ears in the middle", Mathf.Abs(on.Min(p => p.x) + on.Max(p => p.x)) < 0.002f, true);
 }
+
+// Hanging ears: inner ends up, outer ends down. They go where her own hanging ears are fixed.
+var lop = new List<Vector3>();
+for (var i = 0; i <= 50; i++) foreach (var side in new[] { -1f, 1f }) for (var w = -2; w <= 2; w++) lop.Add(new Vector3(side * (0.04f + 0.0022f * i), 1.40f - 0.003f * i, 0.005f * w));
+var hung = PartFit.OnHead(lop, 1f, null, new Vector3(-0.0387f, 1.1143f, 0.0361f), withHair, headAt, k).Value;
+var hungAt = lop.Select(hung.Apply).ToList();
+Check("hanging ears start where her own do", Mathf.Abs(hungAt.Max(p => p.y) - 1.1143f) < 0.02f && Mathf.Abs(hungAt.Average(p => p.z) - 0.0361f) < 0.002f, true);
+Check("hanging ears without own ones start on the head", PartFit.OnHead(lop, 1f, null, null, withHair, headAt, k).Value.to.y > 1.11f, true);
+
+// A closed box counts as solid, a tube (a skirt) doesn't.
+var box = new[] { new Vector3(-1, -1, -1), new Vector3(1, -1, -1), new Vector3(1, 1, -1), new Vector3(-1, 1, -1), new Vector3(-1, -1, 1), new Vector3(1, -1, 1), new Vector3(1, 1, 1), new Vector3(-1, 1, 1) };
+var sidesOnly = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 3, 7, 0, 7, 4, 1, 2, 6, 1, 6, 5 };
+var closed = sidesOnly.Concat(new[] { 0, 1, 5, 0, 5, 4, 3, 2, 6, 3, 6, 7 }).ToArray();
+var probe = new[] { new Vector3(0.1f, 0.2f, 0.3f), new Vector3(0.1f, 0.2f, 1.3f) };
+Check("inside a box", string.Join(",", PartFit.Inside(probe, box, closed)), "True,False");
+Check("inside a tube", string.Join(",", PartFit.Inside(probe, box, sidesOnly)), "False,False");
 
 // Rimless glasses: 0.1418 wide, y 1.5885 to 1.6205, lenses at z 0.078 to 0.0868, arms back to -0.0397.
 var glasses = new List<Vector3>();
