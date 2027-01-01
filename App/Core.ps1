@@ -705,14 +705,60 @@ function New-UnityProject([string]$projectDir) {
 
 # ---------------------------------------------------------------- the build
 
+# The import stage through Unity's command line tool, which closes Unity as soon as the called method returns. Each run
+# imports packages until one brings scripts; the next run starts with those scripts loaded.
+function Invoke-ImportInRuns([string]$unity, [string]$projectDir) {
+    $queue = Join-Path $projectDir 'AvatarAssembler\import-queue.json'
+    Remove-Item $queue -ErrorAction SilentlyContinue
+    $method = 'ImportStageInRuns'; $before = ''
+    for ($run = 1; ; $run++) {
+        $name = if ($run -eq 1) { 'avatar-assembler-import.log' } else { "avatar-assembler-import-$run.log" }
+        Invoke-UnityStage $unity $projectDir "Miffin.AvatarAssembler.AutoBuild.$method" $name $true 60
+        if (-not (Test-Path $queue)) { break }
+        $now = [IO.File]::ReadAllText($queue)
+        if ($now -eq $before) { throw "Unity stopped importing before the last package. See $(Join-Path $projectDir "Logs\$name")" }
+        $before = $now; $method = 'ImportStageNextRun'
+    }
+    $last = Join-Path $projectDir "Logs\$name"
+    if (-not ((Test-Path $last) -and (Select-String -Path $last -SimpleMatch -Quiet -Pattern '[Avatar Assembler] Import stage done.'))) {
+        throw "Unity closed without finishing the import. See $last"
+    }
+}
+
+# Started by Unity's command line tool, Unity writes the Hub sign-in token into its log. Takes it out again.
+function Remove-UnityToken([string[]]$files) {
+    $secrets = @()
+    $texts = @{}
+    foreach ($f in $files) {
+        if (-not (Test-Path $f)) { continue }
+        $texts[$f] = [IO.File]::ReadAllText($f)
+        foreach ($m in [regex]::Matches($texts[$f], '-(?:accessToken|hubSessionId)["'',]*[\s=:]+["'']?([^\s"'',]{6,})')) { $secrets += $m.Groups[1].Value }
+    }
+    $secrets = @($secrets | Where-Object { $_ -notlike '-*' } | Select-Object -Unique)
+    foreach ($f in $texts.Keys) {
+        $t = $texts[$f]
+        foreach ($s in $secrets) { $t = $t.Replace($s, '<removed>') }
+        if ($t -cne $texts[$f]) { [IO.File]::WriteAllText($f, $t) }
+    }
+}
+
 function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method, [string]$logName, [bool]$quit = $true, [int]$timeoutMinutes = 120) {
     $log = Join-Path $projectDir "Logs\$logName"
     New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
     $unityArgs = @('-batchmode', '-projectPath', "`"$projectDir`"", '-executeMethod', $method, '-logFile', "`"$log`"")
     if ($quit) { $unityArgs = @('-quit') + $unityArgs }
-    $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
+    if ($env:MOUSEEMBLER_UNITY_CLI) {
+        # Unity's terms let AI agents run the editor only through Unity's own command line tool, so test builds that an
+        # agent starts set this to its path. It adds -batchmode, -quit and the project path itself. Its exit code only
+        # says whether Unity failed; Unity's own code is in its text, kept next to the log.
+        $cliLog = [IO.Path]::ChangeExtension($log, '.cli.txt')
+        $unityArgs = @('run', "`"$projectDir`"", '--non-interactive', '--timeout', ($timeoutMinutes * 60), '--', '-executeMethod', $method, '-logFile', "`"$log`"")
+        $p = Start-Process $env:MOUSEEMBLER_UNITY_CLI -ArgumentList $unityArgs -PassThru -NoNewWindow -RedirectStandardOutput $cliLog -RedirectStandardError "$cliLog.err"
+    } else {
+        $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
+    }
     $null = $p.Handle
-    $deadline = (Get-Date).AddMinutes($timeoutMinutes)
+    $deadline = (Get-Date).AddMinutes($timeoutMinutes + 1)
     $lastStatus = ''
     $readNew = {
         # Reads only what Unity added to its log since last time; the log grows to tens of MB.
@@ -744,7 +790,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     $started = Get-Date
     while (-not $p.HasExited) {
         Start-Sleep -Seconds 2
-        if ((Get-Date) -gt $deadline) { Stop-Process -Id $p.Id -Force; throw "Unity took longer than $timeoutMinutes minutes and was stopped. See $log" }
+        if ((Get-Date) -gt $deadline) { Stop-Process -Id $p.Id -Force; if ($cliLog) { try { Remove-UnityToken $log, $cliLog, "$cliLog.err" } catch { Write-Step "  The Unity sign-in token could not be taken out of $log. Don't share that file." } }; throw "Unity took longer than $timeoutMinutes minutes and was stopped. See $log" }
         & $readNew
         $last = $script:aaLast
         if ($last.Length -gt 70) { $last = '...' + $last.Substring($last.Length - 67) }
@@ -755,6 +801,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     Start-Sleep -Milliseconds 500
     & $readNew
     if ($script:aaReader) { $script:aaReader.Dispose(); $script:aaReader = $null }
+    if ($cliLog) { Remove-UnityToken $log, $cliLog, "$cliLog.err" }
     if (Test-Path $log) {
         $errors = Select-String -Path $log -Pattern 'error CS\d+' | Select-Object -First 5
         foreach ($e in $errors) { Write-Step ("  compile error: " + $e.Line) }
@@ -915,7 +962,8 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     ($config | ConvertTo-Json -Depth 4) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
 
     Write-Step "Step 1 of 2: importing shaders and avatar packages (Unity runs in the background; this takes a while)"
-    Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.ImportStage' 'avatar-assembler-import.log' $false 60
+    if ($env:MOUSEEMBLER_UNITY_CLI) { Invoke-ImportInRuns $unity $projectDir }
+    else { Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.ImportStage' 'avatar-assembler-import.log' $false 60 }
     Write-Step "Step 2 of 2: building one scene per performance rank and measuring each"
     Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.GenerateStage' 'avatar-assembler-generate.log'
 
