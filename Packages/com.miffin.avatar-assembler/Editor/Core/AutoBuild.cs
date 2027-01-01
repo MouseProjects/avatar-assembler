@@ -342,6 +342,13 @@ namespace Miffin.AvatarAssembler
                     bool ok;
                     try { ok = (bool)import.Invoke(null, new object[] { package }); }
                     catch (System.Reflection.TargetInvocationException e) { Debug.LogException(e.InnerException); ok = false; }
+                    // Unity also reports success for a package it could not make sense of and took nothing from.
+                    var assets = ok ? UnityPackageReader.ReadAssets(package) : new List<UnityPackageReader.Entry>();
+                    if (ok && assets.Count > 0 && !assets.Any(a => File.Exists(AssetDatabase.GUIDToAssetPath(a.guid))))
+                    {
+                        Log($"Nothing from {q.labels[q.next]} arrived in the project.");
+                        ok = false;
+                    }
                     if (!ok && q.retries < MaxRetries)
                     {
                         q.retries++;
@@ -352,7 +359,7 @@ namespace Miffin.AvatarAssembler
                     else Log($"Import failed: {q.labels[q.next]}");
                     q.retries = 0;
                     q.next++;
-                    q.scriptsCameIn = ok && UnityPackageReader.ReadAssets(package).Any(a => IsScript(a.assetPath));
+                    q.scriptsCameIn = ok && assets.Any(a => IsScript(a.assetPath));
                     q.Save();
                     if (!q.scriptsCameIn) continue;
                     AssetDatabase.SaveAssets();
