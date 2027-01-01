@@ -42,11 +42,13 @@ namespace Miffin.AvatarAssembler
             // Cutout clothes (lace, sheer patterns) show the skin through their gaps, so they only tuck too.
             var covers = candidates.Where(r => Opaque(r) && !IsToggled(r.transform, ctx.root.transform, toggled)).ToList();
             var tucks = candidates.Except(covers).ToList();
-            if (bodies.Count == 0 || candidates.Count == 0) return;
+            if (bodies.Count == 0) return;
 
             // Distances scale with the avatar (6 mm on a 1.4 m avatar).
             var height = Math.Max(0.5f, smrs.Select(r => r.bounds.max.y).DefaultIfEmpty(1.4f).Max() - ctx.root.transform.position.y);
             var reach = 0.006f * height / 1.4f;
+            LiftTightClothes(ctx, rank, bodies, toggled, reach);
+            if (candidates.Count == 0) return;
 
             // One by one: two pieces of clothing can slide apart, so each has to hide the skin on its own.
             var coverLayers = covers.Select(c => (grid: Grid(new[] { c }, reach), cover: new SkinCover(Corners(c), reach))).ToList();
@@ -116,6 +118,79 @@ namespace Miffin.AvatarAssembler
                     (tuckedTotal > 0 ? $", and tucked {tuckedTotal:N0} vertices a little inward under {string.Join(", ", tucks.Select(c => c.name))} (they can be taken off in the menu)" : "") +
                     ". Stops skin poking through.");
             }
+        }
+
+        /// <summary>
+        /// Stockings and the like that start switched off: the skin can't move in under them, because it would show a dent
+        /// while they are off. They move out a little instead (2.4 mm on a 1.4 m avatar), which makes up for what flatter
+        /// triangles lose around a leg. Parts that lie under another piece of clothing stay where they are.
+        /// </summary>
+        private static void LiftTightClothes(AssembleContext ctx, RankBudget rank, List<SkinnedMeshRenderer> bodies, HashSet<string> toggled, float reach)
+        {
+            var off = ctx.root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .Where(r => r.sharedMesh != null && !(r.enabled && r.gameObject.activeInHierarchy) && !IsEditorOnly(r.transform) &&
+                            IsToggled(r.transform, ctx.root.transform, toggled) && !NotCover.IsMatch(r.name) &&
+                            !(BodyName.IsMatch(r.name) && !NotBody.IsMatch(r.name))).ToList();
+            if (off.Count == 0) return;
+            var skin = Grid(bodies, reach);
+            var grids = off.ToDictionary(r => r, r => Grid(new[] { r }, reach));
+            var folder = $"{RankContext.OutputFolder ?? TargetSceneUtility.RecipeFolder(ctx.recipe)}/Hidden_{rank.name}";
+            var lifted = new List<string>();
+            foreach (var r in off)
+            {
+                var (verts, normals) = Baked(r);
+                var source = r.sharedMesh;
+                var mn = source.normals;
+                if (mn.Length != verts.Length || verts.Length == 0) continue;
+                // +1: over the skin and facing out; -1: a lining that faces it; 0: not close over the skin.
+                var side = new int[verts.Length];
+                Parallel.For(0, verts.Length, i => side[i] = OverSkin(verts[i], normals[i], skin, reach));
+                // Only what hugs the body as a whole: a collar that touches the neck isn't a stocking.
+                if (side.Count(x => x != 0) < 0.6f * verts.Length) continue;
+                var others = off.Where(o => o != r).Select(o => grids[o]).ToList();
+                Parallel.For(0, verts.Length, i =>
+                {
+                    if (side[i] != 0 && others.Any(g => IsCovered(verts[i], g, reach))) side[i] = 0;
+                });
+                var mesh = UnityEngine.Object.Instantiate(source);
+                mesh.name = source.name + "_" + rank.name;
+                var mv = mesh.vertices;
+                var scale = Mathf.Max(1e-6f, r.transform.lossyScale.x);
+                for (var i = 0; i < mv.Length; i++) mv[i] += mn[i].normalized * (side[i] * 0.4f * reach / scale);
+                mesh.vertices = mv;
+                mesh.RecalculateBounds();
+                TargetSceneUtility.EnsureFolder(folder);
+                var path = $"{folder}/{TargetSceneUtility.SafeName(r.name)}.asset";
+                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.CreateAsset(mesh, path);
+                r.sharedMesh = mesh;
+                EditorUtility.SetDirty(r);
+                lifted.Add(r.name);
+            }
+            if (lifted.Count == 0) return;
+            AssetDatabase.SaveAssets();
+            ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: on a copy, moved {string.Join(", ", lifted)} out a little from the skin, so it doesn't poke through when they are switched on.");
+        }
+
+        private static int OverSkin(Vector3 v, Vector3 n, Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> skin, float reach)
+        {
+            var c = Cell(v, reach);
+            var best = reach * reach;
+            var side = 0;
+            for (var x = -1; x <= 1; x++)
+            for (var y = -1; y <= 1; y++)
+            for (var z = -1; z <= 1; z++)
+            {
+                if (!skin.TryGetValue(new Vector3Int(c.x + x, c.y + y, c.z + z), out var list)) continue;
+                foreach (var (p, sn) in list)
+                {
+                    var d = v - p;
+                    if (d.sqrMagnitude > best || Vector3.Dot(d, sn) < -reach * 0.25f) continue;
+                    best = d.sqrMagnitude;
+                    side = Vector3.Dot(n, sn) >= 0 ? 1 : -1;
+                }
+            }
+            return side;
         }
 
         /// <summary>The worn clothes that always hide what is under them, as triangle corners in world space.</summary>

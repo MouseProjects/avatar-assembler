@@ -11,7 +11,9 @@ def rd(f):
 F = {os.path.basename(f)[5:-4]: rd(f) for f in glob.glob(P + "Full_*.bin")}; print("U", tag, "meshes", list(F))
 fv = []; ft = []; who = []; o = 0
 for n, (v, t) in F.items(): fv.append(v); ft.append(t + o); who += [n] * len(t); o += len(v)
-fv = np.concatenate(fv); ft = np.concatenate(ft); rv, rt = rd(P + tag + "_Merged Mesh.bin")
+fv = np.concatenate(fv); ft = np.concatenate(ft); rv = []; rt = []; o = 0      # every mesh of the rank: Poor keeps several
+for f in glob.glob(P + tag + "_*.bin"): v, t = rd(f); rv.append(v); rt.append(t + o); o += len(v)
+rv = np.concatenate(rv); rt = np.concatenate(rt)
 A = BVHTree.FromPolygons(fv.tolist(), ft.tolist()); R = BVHTree.FromPolygons(rv.tolist(), rt.tolist())
 def nrm(v, t): x = np.cross(v[t[:, 1]]-v[t[:, 0]], v[t[:, 2]]-v[t[:, 0]]); return x / np.maximum(np.linalg.norm(x, axis=1)[:, None], 1e-15)
 def vol(v, t): c = v[t] - v.mean(0); return np.einsum("ij,ij->", c[:, 0], np.cross(c[:, 1], c[:, 2]))
