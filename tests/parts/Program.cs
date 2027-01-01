@@ -221,6 +221,24 @@ var sidesOnly = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 3, 7, 0, 7, 4, 1,
 var closed = sidesOnly.Concat(new[] { 0, 1, 5, 0, 5, 4, 3, 2, 6, 3, 6, 7 }).ToArray();
 var probe = new[] { new Vector3(0.1f, 0.2f, 0.3f), new Vector3(0.1f, 0.2f, 1.3f) };
 Check("inside a box", string.Join(",", PartFit.Inside(probe, box, closed)), "True,False");
+// A fine ball with a tail through it, as large as a real outfit mesh.
+var ballPoints = new List<Vector3>();
+var ballTriangles = new List<int>();
+const int rings = 300, around = 300;
+for (var r = 0; r <= rings; r++)
+    for (var q = 0; q < around; q++)
+        ballPoints.Add(0.1f * new Vector3(Mathf.Sin(Mathf.PI * r / rings) * Mathf.Cos(2 * Mathf.PI * q / around), Mathf.Cos(Mathf.PI * r / rings), Mathf.Sin(Mathf.PI * r / rings) * Mathf.Sin(2 * Mathf.PI * q / around)));
+for (var r = 0; r < rings; r++)
+    for (var q = 0; q < around; q++)
+    {
+        int a = r * around + q, b = r * around + (q + 1) % around;
+        ballTriangles.AddRange(new[] { a, b, a + around, b, b + around, a + around });
+    }
+var line = Enumerable.Range(0, 400).Select(i => new Vector3(0.0123f, 0.0077f, -0.4f + 0.002f * i + 0.0001f)).ToList();
+var clock = System.Diagnostics.Stopwatch.StartNew();
+var insideBall = PartFit.Inside(line, ballPoints.ToArray(), ballTriangles);
+Console.WriteLine($"{ballTriangles.Count / 3:N0} triangles, 400 points: {clock.ElapsedMilliseconds} ms");
+Check("only the points in the ball are inside", line.Where((p, i) => insideBall[i] != p.magnitude < 0.0999f).Count(p => Mathf.Abs(p.magnitude - 0.1f) > 0.001f), 0);
 Check("inside a tube", string.Join(",", PartFit.Inside(probe, box, sidesOnly)), "False,False");
 
 // Rimless glasses: 0.1418 wide, y 1.5885 to 1.6205, lenses at z 0.078 to 0.0868, arms back to -0.0397.

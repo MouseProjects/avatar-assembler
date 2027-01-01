@@ -113,25 +113,38 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>
-        /// Which points are inside something: it is around them on all six sides. A skirt or an open jacket is not, a
-        /// stuffed toy or a bag is.
+        /// Which points are inside something: it is around them on all six sides, as with a stuffed toy or a bag. Clothes
+        /// worn around the body are around what lies under them too.
         /// </summary>
         public static bool[] Inside(IReadOnlyList<Vector3> points, Vector3[] vertices, IList<int> triangles)
         {
             var hit = new int[points.Count];
+            // The points in order along each axis, so that a triangle only looks at the few in its own strip.
+            var order = new int[3][];
+            var along = new float[3][];
+            for (var axis = 0; axis < 3; axis++)
+            {
+                var a = axis;
+                order[a] = Enumerable.Range(0, points.Count).OrderBy(i => points[i][a]).ToArray();
+                along[a] = order[a].Select(i => points[i][a]).ToArray();
+            }
             for (var t = 0; t + 2 < triangles.Count; t += 3)
             {
                 Vector3 a = vertices[triangles[t]], b = vertices[triangles[t + 1]], c = vertices[triangles[t + 2]];
                 Vector3 min = Vector3.Min(a, Vector3.Min(b, c)), max = Vector3.Max(a, Vector3.Max(b, c));
-                for (var i = 0; i < points.Count; i++)
+                for (var axis = 0; axis < 3; axis++)
                 {
-                    var p = points[i];
-                    for (var axis = 0; axis < 3; axis++)
+                    int u = (axis + 1) % 3, v = (axis + 2) % 3;
+                    var area = (b[u] - a[u]) * (c[v] - a[v]) - (c[u] - a[u]) * (b[v] - a[v]);
+                    if (area == 0f) continue;
+                    var n = Array.BinarySearch(along[u], min[u]);
+                    if (n < 0) n = ~n;
+                    while (n > 0 && along[u][n - 1] >= min[u]) n--;
+                    for (; n < points.Count && along[u][n] <= max[u]; n++)
                     {
-                        int u = (axis + 1) % 3, v = (axis + 2) % 3;
-                        if (p[u] < min[u] || p[u] > max[u] || p[v] < min[v] || p[v] > max[v]) continue;
-                        var area = (b[u] - a[u]) * (c[v] - a[v]) - (c[u] - a[u]) * (b[v] - a[v]);
-                        if (area == 0f) continue;
+                        var i = order[u][n];
+                        var p = points[i];
+                        if (p[v] < min[v] || p[v] > max[v]) continue;
                         var wb = ((p[u] - a[u]) * (c[v] - a[v]) - (c[u] - a[u]) * (p[v] - a[v])) / area;
                         var wc = ((b[u] - a[u]) * (p[v] - a[v]) - (p[u] - a[u]) * (b[v] - a[v])) / area;
                         if (wb < 0f || wc < 0f || wb + wc > 1f) continue;
