@@ -51,6 +51,7 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   [Marshmallow PB](https://booth.pm/ja/items/4511536), a paid asset by wataameya. The first tick asks for the file or
   folder and remembers it (change it in Settings > Marshmallow PB); a button opens the Booth page if you don't have it.
   Nothing from Marshmallow PB is included in Mouseembler.
+  It also finds the chest bones of a replaced body that keeps its own skeleton until upload (VRCFury Armature Link).
   - Build Avatar imports it with its additional preset packs and sets it up: with the avatar's own preset when there is
     one (Kaguya, for example), otherwise fitted to the breast bones and chest mesh. An avatar
     without breast bones (Karin, for example) can't use it; the build report says so.

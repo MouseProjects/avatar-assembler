@@ -38,6 +38,7 @@ namespace Miffin.AvatarAssembler.VRChat
         private const int PhysBones = 18, Transforms = 32, Colliders = 21, CollisionChecks = 48;
 
         private static readonly Regex BreastName = new Regex(@"breast|bust|boob|oppai|(?<![a-z])mune(?![a-z])|胸|乳", RegexOptions.IgnoreCase);
+        private static readonly Regex BodyName = new Regex(@"body|素体|体", RegexOptions.IgnoreCase);
         private static readonly Regex BigShape = new Regex(@"(breast|bust|boob|oppai|胸|乳).*(big|large|大)|(big|large|大).*(breast|bust|boob|oppai|胸|乳)", RegexOptions.IgnoreCase);
 
         public void Process(AssembleContext ctx)
@@ -51,7 +52,28 @@ namespace Miffin.AvatarAssembler.VRChat
                     "The avatar's own chest PhysBones are used here; the Poor and Full scenes have Marshmallow.");
                 return;
             }
+            Apply(ctx);
+        }
 
+        /// <summary>
+        /// Sets it up on an avatar Mouseembler did not build, such as a hand-made one already in a scene. Changes that
+        /// avatar, so pass a copy. Returns what was done or why not.
+        /// </summary>
+        public static GenerateResult AddTo(GameObject avatar)
+        {
+            var recipe = ScriptableObject.CreateInstance<AvatarRecipe>();
+            try
+            {
+                var ctx = new AssembleContext { root = avatar, recipe = recipe, result = new GenerateResult() };
+                Apply(ctx);
+                ctx.result.success = ctx.result.checks.Any(c => c.severity == CheckSeverity.Ok);
+                return ctx.result;
+            }
+            finally { UnityEngine.Object.DestroyImmediate(recipe); }
+        }
+
+        private static void Apply(AssembleContext ctx)
+        {
             var type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(ComponentType, false)).FirstOrDefault(t => t != null);
             var prefabPath = AssetDatabase.GUIDToAssetPath(SetupPrefabGuid);
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(string.IsNullOrEmpty(prefabPath) ? SetupPrefabPath : prefabPath);
@@ -257,24 +279,57 @@ namespace Miffin.AvatarAssembler.VRChat
             return true;
         }
 
-        /// <summary>The topmost bone named for a breast on each side of the avatar's own skeleton.</summary>
+        /// <summary>
+        /// The topmost bone named for a breast on each side. The avatar's own skeleton comes first. A replaced body
+        /// often keeps its own skeleton beside it and is only joined when the avatar is built (VRCFury Armature Link,
+        /// Modular Avatar Merge Armature), so otherwise the bones that the body mesh follows are used.
+        /// </summary>
         public static void FindBreastBones(Transform root, Animator animator, HashSet<Transform> parts, out Transform left, out Transform right)
         {
-            left = right = null;
             var hips = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
+            var own = NamedBreasts(root, hips != null ? hips : root, parts, null);
+            left = own.FirstOrDefault(t => Side(root, t) < 0);
+            right = own.FirstOrDefault(t => Side(root, t) > 0);
+            if ((left != null && right != null) || hips == null) return;
+
+            // Clothes can bring breast bones too. Moving those alone would be wrong, so only a body mesh counts.
+            var followed = new Dictionary<Transform, int>();
+            foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (smr.sharedMesh == null || Under(smr.transform, parts) || !BodyName.IsMatch(smr.name)) continue;
+                var shown = true;
+                for (var t = smr.transform; t != null && t != root; t = t.parent) shown &= t.gameObject.activeSelf;
+                foreach (var bone in smr.bones)
+                    if (bone != null) followed[bone] = Mathf.Max(shown ? 2 : 1, followed.TryGetValue(bone, out var f) ? f : 0);
+            }
+            var pair = NamedBreasts(root, root, parts, hips)
+                .Where(followed.ContainsKey)
+                .GroupBy(t => t.parent)
+                .Select(g => (l: g.FirstOrDefault(t => Side(root, t) < 0), r: g.FirstOrDefault(t => Side(root, t) > 0)))
+                .Where(p => p.l != null && p.r != null)
+                .OrderByDescending(p => followed[p.l])
+                .FirstOrDefault();
+            if (pair.l == null) return;
+            left = pair.l;
+            right = pair.r;
+        }
+
+        private static float Side(Transform root, Transform t) => root.InverseTransformPoint(t.position).x;
+
+        private static List<Transform> NamedBreasts(Transform root, Transform from, HashSet<Transform> parts, Transform except)
+        {
             var found = new List<Transform>();
             var queue = new Queue<Transform>();
-            queue.Enqueue(hips != null ? hips : root);
+            queue.Enqueue(from);
             while (queue.Count > 0)
             {
                 var t = queue.Dequeue();
-                if (parts.Contains(t)) continue;
+                if (t == except || parts.Contains(t)) continue;
                 // A bone in the middle ("Breast_root") only holds the two sides.
-                if (BreastName.IsMatch(t.name) && Mathf.Abs(root.InverseTransformPoint(t.position).x) > .005f) { found.Add(t); continue; }
+                if (BreastName.IsMatch(t.name) && Mathf.Abs(Side(root, t)) > .005f) { found.Add(t); continue; }
                 foreach (Transform child in t) queue.Enqueue(child);
             }
-            left = found.FirstOrDefault(t => root.InverseTransformPoint(t.position).x < 0);
-            right = found.FirstOrDefault(t => root.InverseTransformPoint(t.position).x > 0);
+            return found;
         }
 
         /// <summary>
@@ -314,7 +369,7 @@ namespace Miffin.AvatarAssembler.VRChat
                         else if (sum > .02f && sum < .3f) edge.Add(matrix.MultiplyPoint3x4(vertices[v]));
                     }
                     // The body itself, rather than clothes worn over it.
-                    var isBody = Regex.IsMatch(smr.name, @"body|素体|体", RegexOptions.IgnoreCase);
+                    var isBody = BodyName.IsMatch(smr.name);
                     var score = full.Count + (isBody ? 1000000 : 0);
                     if (full.Count < 12 || score <= best) continue;
 
