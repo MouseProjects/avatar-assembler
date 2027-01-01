@@ -121,22 +121,26 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>
-        /// Stockings and the like that start switched off: the skin can't move in under them, because it would show a dent
-        /// while they are off. They move out a little instead (2.4 mm on a 1.4 m avatar), which makes up for what flatter
-        /// triangles lose around a leg. Parts that lie under another piece of clothing stay where they are.
+        /// Stockings, underwear and the like that a menu can switch. Skin near their edge can't move in under them, and
+        /// under ones that start switched off it would show a dent. They move out a little instead (2.4 mm on a 1.4 m
+        /// avatar), which makes up for what flatter triangles lose around a leg. Parts that lie under another piece of the
+        /// same outfit stay where they are.
         /// </summary>
         private static void LiftTightClothes(AssembleContext ctx, RankBudget rank, List<SkinnedMeshRenderer> bodies, HashSet<string> toggled, float reach)
         {
-            var off = ctx.root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
-                .Where(r => r.sharedMesh != null && !(r.enabled && r.gameObject.activeInHierarchy) && !IsEditorOnly(r.transform) &&
+            var tight = ctx.root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .Where(r => r.sharedMesh != null && !IsEditorOnly(r.transform) &&
                             IsToggled(r.transform, ctx.root.transform, toggled) && !NotCover.IsMatch(r.name) &&
                             !(BodyName.IsMatch(r.name) && !NotBody.IsMatch(r.name))).ToList();
-            if (off.Count == 0) return;
+            if (tight.Count == 0) return;
             var skin = Grid(bodies, reach);
-            var grids = off.ToDictionary(r => r, r => Grid(new[] { r }, reach));
+            // Each outfit by itself, and the avatar's own clothes: two outfits are never worn together.
+            var outfits = ctx.parts.Where(p => p.part.kind == AssetKind.Outfit && p.instance != null).Select(p => p.instance.transform).ToList();
+            var worn = tight.ToDictionary(r => r, r => outfits.FirstOrDefault(o => r.transform.IsChildOf(o)));
+            var grids = tight.ToDictionary(r => r, r => Grid(new[] { r }, reach));
             var folder = $"{RankContext.OutputFolder ?? TargetSceneUtility.RecipeFolder(ctx.recipe)}/Hidden_{rank.name}";
             var lifted = new List<string>();
-            foreach (var r in off)
+            foreach (var r in tight)
             {
                 var (verts, normals) = Baked(r);
                 var source = r.sharedMesh;
@@ -147,7 +151,7 @@ namespace Miffin.AvatarAssembler
                 Parallel.For(0, verts.Length, i => side[i] = OverSkin(verts[i], normals[i], skin, reach));
                 // Only what hugs the body as a whole: a collar that touches the neck isn't a stocking.
                 if (side.Count(x => x != 0) < 0.6f * verts.Length) continue;
-                var others = off.Where(o => o != r).Select(o => grids[o]).ToList();
+                var others = tight.Where(o => o != r && worn[o] == worn[r]).Select(o => grids[o]).ToList();
                 Parallel.For(0, verts.Length, i =>
                 {
                     if (side[i] != 0 && others.Any(g => IsCovered(verts[i], g, reach))) side[i] = 0;
@@ -160,7 +164,7 @@ namespace Miffin.AvatarAssembler
                 mesh.vertices = mv;
                 mesh.RecalculateBounds();
                 TargetSceneUtility.EnsureFolder(folder);
-                var path = $"{folder}/{TargetSceneUtility.SafeName(r.name)}.asset";
+                var path = $"{folder}/Lifted_{lifted.Count}_{TargetSceneUtility.SafeName(r.name)}.asset";
                 AssetDatabase.DeleteAsset(path);
                 AssetDatabase.CreateAsset(mesh, path);
                 r.sharedMesh = mesh;
@@ -169,7 +173,7 @@ namespace Miffin.AvatarAssembler
             }
             if (lifted.Count == 0) return;
             AssetDatabase.SaveAssets();
-            ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: on a copy, moved {string.Join(", ", lifted)} out a little from the skin, so it doesn't poke through when they are switched on.");
+            ctx.result.Add(CheckSeverity.Ok, $"{rank.name}: on a copy, moved {string.Join(", ", lifted)} out a little from the skin, so it doesn't poke through them.");
         }
 
         private static int OverSkin(Vector3 v, Vector3 n, Dictionary<Vector3Int, List<(Vector3 p, Vector3 n)>> skin, float reach)
