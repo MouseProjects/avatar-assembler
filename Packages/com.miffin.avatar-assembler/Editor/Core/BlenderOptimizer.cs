@@ -394,7 +394,8 @@ namespace Miffin.AvatarAssembler
                 foreach (var (shape, value) in before) smr.SetBlendShapeWeight(shape, value);
                 var v = baked.vertices;
                 UnityEngine.Object.DestroyImmediate(baked);
-                var place = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one);
+                // Baked with scale: the points are in the object's own space. Some parts come at scale 100.
+                var place = r.transform.localToWorldMatrix;
                 if (v.Length == mesh.vertexCount) return v.Select(p => place.MultiplyPoint3x4(p)).ToArray();
             }
             var m = r.transform.localToWorldMatrix;
