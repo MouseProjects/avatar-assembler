@@ -103,8 +103,10 @@ namespace Miffin.AvatarAssembler
             var renderers = root.GetComponentsInChildren<Renderer>(true)
                 .Where(r => r is SkinnedMeshRenderer || r is MeshRenderer).ToList();
             var map = new Dictionary<Material, Material>();
+            var scales = family == ProjectShader.LilToon ? OutlineScales(renderers) : null;
             var details = 0;
             var locked = 0;
+            var thinned = 0;
             foreach (var r in renderers)
             {
                 foreach (var source in r.sharedMaterials)
@@ -121,6 +123,7 @@ namespace Miffin.AvatarAssembler
                     if (poi != null) ApplyPoiyomi(copy, poi, key);
                     else if (part == Part.Mixed) ApplyLilToonMixed(copy, lil);
                     else ApplyLilToon(copy, lil[part]);
+                    if (scales != null && LimitOutline(copy, scales[source])) thinned++;
                     map[source] = Save(copy, source, folder);
                 }
             }
@@ -145,6 +148,8 @@ namespace Miffin.AvatarAssembler
             result.Add(count > 0 ? CheckSeverity.Ok : CheckSeverity.Warning,
                 $"Shader look \"{key}\" put on {count} material(s), as copies in {folder}" +
                 (details > 0 ? $"; {details} eye, brow or mouth material(s) kept as they are" : "") + ".");
+            if (thinned > 0)
+                result.Add(CheckSeverity.Ok, $"Outlines made thinner on {thinned} material(s) whose mesh is scaled up in the scene.");
             if (locked > 0)
                 result.Add(CheckSeverity.Warning, $"{locked} locked Poiyomi material(s) kept their own look. Unlock them in the Inspector and build again to include them.");
         }
@@ -232,6 +237,59 @@ namespace Miffin.AvatarAssembler
             IEnumerable<(string, SerializedProperty)> Entries(SerializedObject so, string list) =>
                 LookEntries(so, list).Where(e => m.HasProperty(e.name));
         }
+
+        /// <summary>
+        /// lilToon adds the outline before the mesh is scaled, so on a small model scaled up 100 times a 1 mm line would
+        /// be 10 cm thick. Dividing by the scale keeps the preset's thickness. Lines on scaled down meshes stay thin.
+        /// Returns true when a visible line was clearly too thick.
+        /// </summary>
+        private static bool LimitOutline(Material m, float scale)
+        {
+            if (scale <= 1f || !m.HasProperty("_OutlineWidth")) return false;
+            m.SetFloat("_OutlineWidth", m.GetFloat("_OutlineWidth") / scale);
+            return scale > 1.5f && m.shader.name.Contains("Outline");
+        }
+
+        /// <summary>The largest scale each material is drawn at, as one material can be on several meshes.</summary>
+        private static Dictionary<Material, float> OutlineScales(IEnumerable<Renderer> renderers)
+        {
+            var scales = new Dictionary<Material, float>();
+            foreach (var r in renderers)
+            {
+                var scale = MeshScale(r);
+                foreach (var m in r.sharedMaterials)
+                    if (m != null) scales[m] = scales.TryGetValue(m, out var s) ? Mathf.Max(s, scale) : scale;
+            }
+            return scales;
+        }
+
+        /// <summary>
+        /// How much a mesh grows from its file to the scene. A skinned mesh follows its bones, not its own transform, and
+        /// its bind poses can cancel out a bone's scale, so both are needed. Only bones that move a vertex count.
+        /// </summary>
+        private static float MeshScale(Renderer r)
+        {
+            var own = LargestScale(r.transform.localToWorldMatrix);
+            if (!(r is SkinnedMeshRenderer skin) || skin.sharedMesh == null) return own;
+            var bones = skin.bones;
+            var poses = skin.sharedMesh.bindposes;
+            var used = new HashSet<int>();
+            foreach (var w in skin.sharedMesh.boneWeights)
+            {
+                if (w.weight0 > 0f) used.Add(w.boneIndex0);
+                if (w.weight1 > 0f) used.Add(w.boneIndex1);
+                if (w.weight2 > 0f) used.Add(w.boneIndex2);
+                if (w.weight3 > 0f) used.Add(w.boneIndex3);
+            }
+            var scales = used.Where(i => i < bones.Length && i < poses.Length && bones[i] != null)
+                .Select(i => LargestScale(bones[i].localToWorldMatrix * poses[i])).ToList();
+            return scales.Count > 0 ? scales.Max() : own;
+        }
+
+        private static float LargestScale(Matrix4x4 m) =>
+            Mathf.Max(Length(m.m00, m.m10, m.m20), Mathf.Max(Length(m.m01, m.m11, m.m21), Length(m.m02, m.m12, m.m22)));
+
+        private static float Length(float x, float y, float z) => Mathf.Sqrt(x * x + y * y + z * z);
 
         /// <summary>
         /// One material for skin, hair and clothes: the skin preset's shapes (the face is what people look at), with

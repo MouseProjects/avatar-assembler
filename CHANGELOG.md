@@ -13,7 +13,9 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
     changed on any later build without unlocking the shader.
   - A few preset effects that looked wrong on a whole avatar are left out: Poiyomi's received shadows, second rim light,
     clear coat, stylised highlight, back face tint and screen space AO.
-  - Ranks that pack materials together (such as Good) get the look's shading without its outlines.
+  - Outlines show in the Full scene. Ranks that pack materials together (Excellent and Good, and often Medium and Poor)
+    get the look's shading without them. Meshes that are scaled up in the scene, such as some ears and tails, get
+    thinner lines to match.
   - Textures, tints, normal maps, emission and transparency are kept. Eyes, brows, lashes and the mouth are left alone.
 - **Poiyomi Pro** has its own entry in the Shader list. It is a paid shader and is not included: picking it asks for the
   folder with your own copy, and the newest Poiyomi Pro .unitypackage in that folder is used. A Pro package that was

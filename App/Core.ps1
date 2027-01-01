@@ -59,9 +59,9 @@ $PoiyomiPro = 'poiyomi-pro'
 $ShaderPresets = @{
     'liltoon' = [ordered]@{
         'original'     = 'As the creators made it'
-        'lil-anime'    = 'Anime (hard shadows and outlines)'
-        'lil-illust'   = 'Illustration (soft shadows, backlight, thin outlines)'
-        'lil-outline'  = 'Soft with outlines'
+        'lil-anime'    = 'Anime (hard shadows; outlines in Full)'
+        'lil-illust'   = 'Illustration (soft shadows; thin outlines in Full)'
+        'lil-outline'  = 'Soft with outlines (outlines in Full)'
         'lil-standard' = 'Standard (soft, adds no outlines)'
     }
     'poiyomi' = [ordered]@{
