@@ -82,7 +82,22 @@ namespace Miffin.AvatarAssembler
         /// Run without -quit: the packages are imported one after another as the editor ticks, surviving the
         /// script reloads they cause, and Unity exits by itself when the last one is in.
         /// </summary>
-        public static void ImportStage()
+        public static void ImportStage() => ImportStage(false);
+
+        /// <summary>
+        /// The import stage for Unity's command line tool, which closes Unity as soon as the called method returns.
+        /// Plans, then imports inside the call. A package with scripts ends the run, because scripts load only when
+        /// Unity starts again; ImportStageNextRun then carries on. Done when import-queue.json is gone.
+        /// </summary>
+        public static void ImportStageInRuns() => ImportStage(true);
+
+        public static void ImportStageNextRun()
+        {
+            try { ImportQueue.ImportInCall(); }
+            catch (Exception e) { Debug.LogException(e); Fail(e.Message); }
+        }
+
+        private static void ImportStage(bool inRuns)
         {
             try
             {
@@ -163,8 +178,10 @@ namespace Miffin.AvatarAssembler
                 Log($"Planned {plan.avatars.Count} avatar(s), {plan.avatars.Sum(a => a.parts.Count)} part(s); importing {queue.packages.Count} package(s).");
                 var skipped = queue.DropAlreadyImported();
                 if (skipped > 0) Log($"{skipped} package(s) were already imported into this project earlier; skipping them.");
+                queue.inRuns = inRuns;
                 queue.Save();
-                ImportQueue.Resume();
+                if (inRuns) ImportQueue.ImportInCall();
+                else ImportQueue.Resume();
             }
             catch (Exception e)
             {
@@ -183,6 +200,10 @@ namespace Miffin.AvatarAssembler
             /// <summary>Failed tries of the current package; a network drive sometimes refuses a file copy once.</summary>
             public int retries;
             private const int MaxRetries = 2;
+            /// <summary>Imported by ImportInCall, so nothing may carry on by itself after a script reload.</summary>
+            public bool inRuns;
+            /// <summary>The last package brought scripts that were not loaded yet when its other files came in.</summary>
+            public bool scriptsCameIn;
 
             private static string QueuePath => Path.Combine(Dir, "import-queue.json");
             private static bool _hooked;
@@ -296,7 +317,72 @@ namespace Miffin.AvatarAssembler
             [InitializeOnLoadMethod]
             private static void AfterReload()
             {
-                if (Application.isBatchMode && File.Exists(QueuePath)) EditorApplication.delayCall += Resume;
+                if (Application.isBatchMode && File.Exists(QueuePath) && Load()?.inRuns != true) EditorApplication.delayCall += Resume;
+            }
+
+            /// <summary>Imports packages until the queue is empty or one with scripts came in, all before returning.</summary>
+            public static void ImportInCall()
+            {
+                // AssetDatabase.ImportPackage only queues the package for a later editor update, which never comes here.
+                var import = typeof(AssetDatabase).GetMethod("ImportPackageImmediately",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                if (import == null) { Fail("This Unity version cannot import packages within one call."); return; }
+                var q = Load();
+                if (q == null) { Log("Import stage done."); return; }
+                if (q.scriptsCameIn)
+                {
+                    ReimportAfterScripts(q.packages[q.next - 1]);
+                    q.scriptsCameIn = false;
+                    q.Save();
+                }
+                while (q.next < q.packages.Count)
+                {
+                    var package = q.packages[q.next];
+                    Log($"Importing {q.next + 1}/{q.packages.Count}: {q.labels[q.next]}");
+                    bool ok;
+                    try { ok = (bool)import.Invoke(null, new object[] { package }); }
+                    catch (System.Reflection.TargetInvocationException e) { Debug.LogException(e.InnerException); ok = false; }
+                    if (!ok && q.retries < MaxRetries)
+                    {
+                        q.retries++;
+                        Log($"Trying {q.labels[q.next]} again ({q.retries} of {MaxRetries}).");
+                        continue;
+                    }
+                    if (ok) MarkImported(package);
+                    else Log($"Import failed: {q.labels[q.next]}");
+                    q.retries = 0;
+                    q.next++;
+                    q.scriptsCameIn = ok && UnityPackageReader.ReadAssets(package).Any(a => IsScript(a.assetPath));
+                    q.Save();
+                    if (!q.scriptsCameIn) continue;
+                    AssetDatabase.SaveAssets();
+                    Log("This package has scripts; Unity starts again to load them.");
+                    return;
+                }
+                File.Delete(QueuePath);
+                AssetDatabase.SaveAssets();
+                Log("Import stage done.");
+            }
+
+            private static bool IsScript(string path) =>
+                new[] { ".cs", ".dll", ".asmdef", ".asmref" }.Contains(Path.GetExtension(path).ToLowerInvariant());
+
+            /// <summary>Prefabs and assets read before their own scripts were loaded are read again.</summary>
+            private static void ReimportAfterScripts(string package)
+            {
+                var types = new[] { ".prefab", ".asset", ".controller", ".overridecontroller", ".unity", ".mat" };
+                AssetDatabase.StartAssetEditing();
+                try
+                {
+                    foreach (var a in UnityPackageReader.ReadAssets(package))
+                    {
+                        if (!types.Contains(Path.GetExtension(a.assetPath).ToLowerInvariant())) continue;
+                        // By GUID: an asset that was already in the project under another path keeps that path.
+                        var path = AssetDatabase.GUIDToAssetPath(a.guid);
+                        if (!string.IsNullOrEmpty(path) && File.Exists(path)) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                    }
+                }
+                finally { AssetDatabase.StopAssetEditing(); }
             }
         }
 
