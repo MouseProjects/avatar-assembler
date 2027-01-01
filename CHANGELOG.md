@@ -79,6 +79,8 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
 - Plain-coloured clothes (black stockings, for example) in ranked scenes no longer turn see-through from a distance:
   tiny textures get a proper place in the texture atlas, with a border around every texture.
+- Building only some ranks no longer makes the other ranks' textures blurry. Scenes that already look blurry are right
+  again after building them once more.
 - Props left out of a ranked scene no longer count towards its triangles, so the avatar isn't reduced more than needed.
 - Rank measurements no longer count objects tagged EditorOnly, which the upload leaves out.
 

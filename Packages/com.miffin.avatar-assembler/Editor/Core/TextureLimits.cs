@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -18,6 +19,13 @@ namespace Miffin.AvatarAssembler
 
         private static readonly string[] MainProperties = { "_MainTex", "_BaseMap", "_BaseColorMap", "_MainTexture", "_Main2ndTex", "_Main3rdTex" };
 
+        // Texture sheets made for a ranked scene hold many textures and have their own size. They are left alone, because
+        // a build of other ranks doesn't make them again.
+        private static readonly Regex Generated = new Regex("/(Atlas|Baked)_[^/]+/", RegexOptions.IgnoreCase);
+
+        private static bool IsGenerated(string path) =>
+            path.StartsWith(AssemblerSettings.instance.outputFolder.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase) && Generated.IsMatch(path);
+
         public static string Apply()
         {
             // The biggest role a texture plays anywhere: main beats detail.
@@ -32,7 +40,7 @@ namespace Miffin.AvatarAssembler
                     try { tex = m.GetTexture(prop); } catch (Exception) { continue; }
                     if (!(tex is Texture2D)) continue;
                     var path = AssetDatabase.GetAssetPath(tex);
-                    if (string.IsNullOrEmpty(path) || !path.StartsWith("Assets/")) continue;
+                    if (string.IsNullOrEmpty(path) || !path.StartsWith("Assets/") || IsGenerated(path)) continue;
                     var size = MainProperties.Contains(prop) ? MainSize : DetailSize;
                     limit[path] = limit.TryGetValue(path, out var old) ? Math.Max(old, size) : size;
                 }
