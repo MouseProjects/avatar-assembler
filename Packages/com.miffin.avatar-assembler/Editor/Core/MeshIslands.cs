@@ -26,33 +26,7 @@ namespace Miffin.AvatarAssembler
         public static Selection Select(Vector3[] vertices, IList<int[]> submeshes, float[] weights, PartSlot[] slots)
         {
             var count = vertices.Length;
-            var parent = new int[count];
-            for (var i = 0; i < count; i++) parent[i] = i;
-
-            int Find(int i)
-            {
-                while (parent[i] != i) i = parent[i] = parent[parent[i]];
-                return i;
-            }
-            void Join(int a, int b)
-            {
-                a = Find(a); b = Find(b);
-                if (a != b) parent[b] = a;
-            }
-
-            // Vertices are split at UV and normal seams; the same position means the same point of the surface.
-            var used = new bool[count];
-            foreach (var tris in submeshes)
-                foreach (var v in tris) used[v] = true;
-            var at = new Dictionary<Vector3, int>();
-            for (var i = 0; i < count; i++)
-            {
-                if (!used[i]) continue;
-                if (at.TryGetValue(vertices[i], out var same)) Join(same, i);
-                else at[vertices[i]] = i;
-            }
-            foreach (var tris in submeshes)
-                for (var t = 0; t + 2 < tris.Length; t += 3) { Join(tris[t], tris[t + 1]); Join(tris[t], tris[t + 2]); }
+            var (used, Find) = Connect(vertices, submeshes);
 
             var sum = new float[count];
             var size = new int[count];
@@ -86,6 +60,55 @@ namespace Miffin.AvatarAssembler
                 for (var t = 0; t + 2 < tris.Length; t += 3)
                     if (result.remove[tris[t]]) result.removedTriangles++;
             return result;
+        }
+
+        /// <summary>The separate pieces of a mesh, each as its vertex numbers.</summary>
+        public static List<List<int>> Pieces(Vector3[] vertices, IList<int[]> submeshes)
+        {
+            var (used, find) = Connect(vertices, submeshes);
+            var pieces = new Dictionary<int, List<int>>();
+            for (var i = 0; i < vertices.Length; i++)
+            {
+                if (!used[i]) continue;
+                var r = find(i);
+                if (!pieces.TryGetValue(r, out var list)) pieces[r] = list = new List<int>();
+                list.Add(i);
+            }
+            return new List<List<int>>(pieces.Values);
+        }
+
+        /// <summary>used: vertices that are in a triangle. find: the same number for every vertex of one piece.</summary>
+        private static (bool[] used, Func<int, int> find) Connect(Vector3[] vertices, IList<int[]> submeshes)
+        {
+            var count = vertices.Length;
+            var parent = new int[count];
+            for (var i = 0; i < count; i++) parent[i] = i;
+
+            int Find(int i)
+            {
+                while (parent[i] != i) i = parent[i] = parent[parent[i]];
+                return i;
+            }
+            void Join(int a, int b)
+            {
+                a = Find(a); b = Find(b);
+                if (a != b) parent[b] = a;
+            }
+
+            // Vertices are split at UV and normal seams; the same position means the same point of the surface.
+            var used = new bool[count];
+            foreach (var tris in submeshes)
+                foreach (var v in tris) used[v] = true;
+            var at = new Dictionary<Vector3, int>();
+            for (var i = 0; i < count; i++)
+            {
+                if (!used[i]) continue;
+                if (at.TryGetValue(vertices[i], out var same)) Join(same, i);
+                else at[vertices[i]] = i;
+            }
+            foreach (var tris in submeshes)
+                for (var t = 0; t + 2 < tris.Length; t += 3) { Join(tris[t], tris[t + 1]); Join(tris[t], tris[t + 2]); }
+            return (used, Find);
         }
 
         public static int[] Without(int[] triangles, bool[] remove)

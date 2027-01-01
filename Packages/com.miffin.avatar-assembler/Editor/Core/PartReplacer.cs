@@ -118,7 +118,7 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>Slots for each bone or group: its own name's, or else those of the nearest parent that has any.</summary>
-        private static Dictionary<Transform, PartSlot> SlotsOfBones(Transform root, List<Transform> own)
+        internal static Dictionary<Transform, PartSlot> SlotsOfBones(Transform root, List<Transform> own)
         {
             var human = new HashSet<Transform>();
             var animator = root.GetComponent<Animator>();
@@ -140,7 +140,7 @@ namespace Miffin.AvatarAssembler
             return result;
         }
 
-        private static MeshIslands.Selection Pieces(SkinnedMeshRenderer smr, Dictionary<Transform, PartSlot> slotOf, PartSlot wanted)
+        internal static MeshIslands.Selection Pieces(SkinnedMeshRenderer smr, Dictionary<Transform, PartSlot> slotOf, PartSlot wanted)
         {
             var mesh = smr.sharedMesh;
             if (mesh == null) return null;
@@ -175,7 +175,7 @@ namespace Miffin.AvatarAssembler
         /// PhysBones that only moved the part that is gone. They would still count for the rank, and would fight the
         /// new part's own PhysBones when both use bones with the same names.
         /// </summary>
-        private static int RemovePhysics(List<Transform> own, List<Renderer> kept, Dictionary<Transform, PartSlot> slotOf, PartSlot gone)
+        internal static int RemovePhysics(List<Transform> own, List<Renderer> kept, Dictionary<Transform, PartSlot> slotOf, PartSlot gone)
         {
             if (gone == PartSlot.None) return 0;
             var used = new HashSet<Transform>(kept.Where(r => !(r is SkinnedMeshRenderer)).Select(r => r.transform));
@@ -216,44 +216,6 @@ namespace Miffin.AvatarAssembler
                 }
             for (var i = 0; i < bones.Length; i++)
                 if (drawn[i] && bones[i] != null) used.Add(bones[i]);
-        }
-    }
-
-    /// <summary>Which bone an add-on part belongs on, and where, when it has no armature of its own to match.</summary>
-    public static class PartPlacement
-    {
-        public static HumanBodyBones BoneFor(PartSlot slots)
-        {
-            // A set in one prefab without an armature can only follow one bone; its ears are what people look at.
-            if ((slots & (PartSlot.Ears | PartSlot.Horns | PartSlot.Hair)) != 0) return HumanBodyBones.Head;
-            if ((slots & PartSlot.Wings) != 0) return HumanBodyBones.Chest;
-            return HumanBodyBones.Hips;
-        }
-
-        /// <summary>
-        /// Moves a part that was not made for this avatar (it sits far from its bone) to about the right place.
-        /// Returns true when it moved; the person has to fine-tune it then.
-        /// </summary>
-        public static bool MoveNear(GameObject avatarRoot, GameObject part, PartSlot slots, Transform bone)
-        {
-            var renderers = part.GetComponentsInChildren<Renderer>(true);
-            if (renderers.Length == 0) return false;
-            var bounds = renderers[0].bounds;
-            foreach (var r in renderers.Skip(1)) bounds.Encapsulate(r.bounds);
-
-            var animator = avatarRoot.GetComponent<Animator>();
-            var head = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Head) : null;
-            var height = head != null ? Mathf.Max(0.3f, (head.position.y - avatarRoot.transform.position.y) * 1.15f) : 1.4f;
-            if (Vector3.Distance(bounds.ClosestPoint(bone.position), bone.position) < 0.25f * height) return false;
-
-            var up = avatarRoot.transform.up;
-            var back = -avatarRoot.transform.forward;
-            Vector3 target;
-            if ((slots & (PartSlot.Ears | PartSlot.Horns)) != 0) target = bone.position + up * (0.13f * height);
-            else if ((slots & PartSlot.Hair) != 0) target = bone.position + up * (0.06f * height);
-            else target = bone.position + back * (0.07f * height + bounds.extents.z);
-            part.transform.position += target - bounds.center;
-            return true;
         }
     }
 }

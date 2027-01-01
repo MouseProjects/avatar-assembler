@@ -16,5 +16,6 @@
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/AssetKind.cs" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/UnderwearNames.cs" />
     <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/PartAssignment.cs" />
+    <Compile Include="../../Packages/com.miffin.avatar-assembler/Editor/Core/PartFit.cs" />
   </ItemGroup>
 </Project>

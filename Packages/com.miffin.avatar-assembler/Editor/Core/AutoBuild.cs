@@ -657,7 +657,7 @@ namespace Miffin.AvatarAssembler
                                                                        c.message.StartsWith("Replaced the avatar's own", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("Could not take off", StringComparison.Ordinal) ||
                                                                        c.message.StartsWith("The avatar has no", StringComparison.Ordinal) ||
-                                                                       c.message.Contains("not made for this avatar's size") ||
+                                                                       c.message.StartsWith("Extra part", StringComparison.Ordinal) ||
                                                                        c.message.Contains("props left out of this scene")))
                                 report.AppendLine("             " + c.message);
                             foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);

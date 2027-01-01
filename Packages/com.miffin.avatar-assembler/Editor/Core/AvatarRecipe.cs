@@ -37,6 +37,11 @@ namespace Miffin.AvatarAssembler
         /// <summary>Picked by the person, so it goes in every scene and not only in Full.</summary>
         public bool InEveryScene => mode == PartMode.SideBySide || mode == PartMode.Replace;
 
+        /// <summary>Its package names this recipe's avatar, so its maker has placed it already. Set while a scene is made.</summary>
+        [NonSerialized] public bool madeForAvatar;
+        /// <summary>It lies in the avatar's own folder without naming an avatar: most likely made for it, so small differences are meant.</summary>
+        [NonSerialized] public bool fromAvatarFolder;
+
         public GameObject ResolvePrefab()
         {
             if (!string.IsNullOrEmpty(prefabGuid))

@@ -17,8 +17,10 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
   - **Full scene only**: a menu toggle in the Full scene, as accessories worked before.
 - The first two go in every ticked rank. When a rank runs out of triangles, side by side parts count as props and are
   left out first; replacement parts count as the avatar itself.
-- Ears and tails without an armature now follow the head or hips. One not made for the avatar is put near the right
-  spot, and the report asks you to check it.
+- Ears, tails, wings and glasses without a full armature now follow the head, chest or hips. One not made for the avatar
+  is fitted to it: ears go where its own were, glasses in front of its eyes at the width of its face, and a tail starts
+  at its back. The report says what was moved and asks you to check it.
+- From a set (ears with a tail and bows, for example) only what you picked is used.
 - **Shader looks.** Next to the shader there is now a **Look**. The looks are the presets the shader's own authors ship
   with it: Anime, Illustration, Soft with outlines and Standard for lilToon; lilToon style, QuickToon, QuickCel and
   QuickFlat for Poiyomi Toon and Pro. The default is **As the creators made it**, which changes nothing.
@@ -61,6 +63,7 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
     avatar's own chest PhysBones. PC VRChat only; VRM files are not affected.
 
 ### Fixed
+- Ranked scenes no longer keep a menu toggle for an accessory that was left out of them.
 - **Magenta outfits.** When a creator ships an outfit's materials or textures as a separate package, that package is now
   found in the avatar folder (for an extra part from elsewhere: in that part's own folder) and imported with it. Packages with only PSD files are left out.
 - The build report now warns when a mesh still has no material, and names it.

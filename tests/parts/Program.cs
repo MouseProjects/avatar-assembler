@@ -174,5 +174,70 @@ Check("part goes on the avatar it names", On(karinEars, true, kaguya, karin), "K
 Check("picked part for another avatar, one avatar", On(karinEars, true, kaguya, addOn), "Kaguya");
 Check("unpicked part for another avatar", On(karinEars, false, kaguya, addOn), "");
 
+// Fitting parts made for another avatar. Small avatar (k 0.8), head bone at 0.95, eyes at 1.0, face front at z 0.08.
+const float k = 0.8f;
+var headAt = new Vector3(0, 0.95f, 0);
+var eyesAt = new Vector3(0, 1.0f, 0.06f);
+bool Near(Vector3 a, Vector3 b, float d = 0.006f) => (a - b).magnitude < d;
+List<Vector3> Ball(Vector3 c, Vector3 r)
+{
+    var l = new List<Vector3>();
+    for (var a = 0; a < 180; a += 3)
+        for (var b = 0; b < 360; b += 3)
+            l.Add(c + new Vector3(r.x * Mathf.Sin(a * Mathf.Deg2Rad) * Mathf.Cos(b * Mathf.Deg2Rad), r.y * Mathf.Cos(a * Mathf.Deg2Rad), r.z * Mathf.Sin(a * Mathf.Deg2Rad) * Mathf.Sin(b * Mathf.Deg2Rad)));
+    return l;
+}
+// A cone for each side, foot down.
+List<Vector3> Cones(float x, float y, float z, float height)
+{
+    var l = new List<Vector3>();
+    foreach (var side in new[] { -1f, 1f })
+        for (var h = 0; h <= 20; h++)
+            for (var a = 0; a < 360; a += 20)
+                l.Add(new Vector3(side * x + 0.03f * (1 - h / 20f) * Mathf.Cos(a * Mathf.Deg2Rad), y + height * h / 20f, z + 0.01f * (1 - h / 20f) * Mathf.Sin(a * Mathf.Deg2Rad)));
+    return l;
+}
+var skull = Ball(new Vector3(0, 1.0f, 0), new Vector3(0.08f, 0.1f, 0.08f));
+var own = Cones(0.05f, 1.05f, -0.01f, 0.08f);
+
+var newEars = Cones(0.07f, 1.5f, 0.02f, 0.1f);
+var onOwn = PartFit.OnHead(newEars, own, skull, headAt, k).Value;
+var placedEars = newEars.Select(onOwn.Apply).ToList();
+Check("ears start where the avatar's own did", Mathf.Abs(placedEars.Min(p => p.y) - 1.05f) < 0.006f, true);
+Check("ears as far apart as its own", Mathf.Abs(onOwn.scale - 0.05f / 0.07f) < 0.02f, true);
+var onHair = PartFit.OnHead(newEars, new List<Vector3>(), skull, headAt, k).Value;
+var bottom = newEars.Select(onHair.Apply).Min(p => p.y);
+Check("without own ears they rest in the head", bottom < 1.07f && bottom > 1.02f, true);
+Check("ears already in place stay", PartFit.OnHead(own, own, skull, headAt, k).Value.Small(k), true);
+
+// Glasses made for eyes at 1.6 m: 15 cm wide, 1 cm thick lenses, 10 cm arms.
+var glasses = new List<Vector3>();
+for (var x = -75; x <= 75; x += 3)
+    for (var y = -15; y <= 15; y += 3) glasses.Add(new Vector3(x / 1000f, 1.6f + y / 1000f, 0.1f));
+for (var z = 0; z <= 100; z += 5) foreach (var side in new[] { -1, 1 }) glasses.Add(new Vector3(side * 0.075f, 1.605f, z / 1000f));
+var g = PartFit.Glasses(glasses, skull, eyesAt, headAt, k).Value;
+var worn = glasses.Select(g.Apply).ToList();
+Check("glasses at eye height", Mathf.Abs((worn.Min(p => p.y) + worn.Max(p => p.y)) / 2f - 1f) < 0.003f, true);
+Check("glasses just in front of the face", worn.Max(p => p.z) > 0.08f && worn.Max(p => p.z) < 0.1f, true);
+Check("glasses as wide as the face", worn.Max(p => p.x) > 0.07f && worn.Max(p => p.x) < 0.085f, true);
+
+// A 90 cm tail that starts 10 cm off the back.
+var skinOfBody = Ball(new Vector3(0, 0.6f, 0), new Vector3(0.1f, 0.2f, 0.07f));
+var longTail = new List<Vector3>();
+for (var z = 0; z <= 900; z += 5) for (var a = 0; a < 360; a += 30) longTail.Add(new Vector3(0.01f * Mathf.Cos(a * Mathf.Deg2Rad), 0.9f + 0.01f * Mathf.Sin(a * Mathf.Deg2Rad), -0.17f - z / 1000f));
+var t2 = PartFit.OnBack(longTail, new Vector3(0, 0.6f, -0.02f), skinOfBody, k).Value;
+Check("tail starts just inside the back", Near(new Vector3(0, 0.6f, longTail.Select(t2.Apply).Max(p => p.z)), new Vector3(0, 0.6f, -0.0604f)), true);
+
+// "mouse set": ears and a tail in one mesh, both made for a head bone at 1.3 m.
+var setVerts = new List<Vector3>(); var setTris = new List<int>();
+void Piece(float y, int n) { for (var i = 0; i < n; i++) { var at = setVerts.Count; setVerts.Add(new Vector3(0, y, 0)); setVerts.Add(new Vector3(0.01f, y + 0.05f, 0)); setVerts.Add(new Vector3(0, y + 0.05f, 0.01f)); setTris.AddRange(new[] { at, at + 1, at + 2 }); } }
+Piece(1.45f, 1); Piece(0.8f, 1);
+string Gone(PartSlot wanted, out bool both) => string.Concat(PartFit.OtherEnd(setVerts.ToArray(), new[] { setTris.ToArray() }, wanted, 1.3f, out both).Select(r => r ? "x" : "-"));
+Check("only the ears of a set", Gone(PartSlot.Ears, out var both1) + both1, "---xxxFalse");
+Check("only the tail of a set", Gone(PartSlot.Tail, out _), "xxx---");
+Check("ears and tail of a set", Gone(PartSlot.Ears | PartSlot.Tail, out _), "------");
+setTris.AddRange(new[] { 0, 3, 4 });
+Check("a set in one piece stays and is reported", Gone(PartSlot.Ears, out var both2) + both2, "------True");
+
 Console.WriteLine(failed == 0 ? "All part checks passed." : $"{failed} check(s) failed.");
 return failed == 0 ? 0 : 1;

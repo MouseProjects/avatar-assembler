@@ -285,6 +285,8 @@ namespace Miffin.AvatarAssembler
         private static bool Opaque(Renderer r) =>
             r.sharedMaterials.All(m => m != null && m.renderQueue < 2450 && !(m.HasProperty("_Mode") && m.GetFloat("_Mode") > 0.5f));
 
+        public static bool IsBodyMesh(string name) => BodyName.IsMatch(name) && !NotBody.IsMatch(name);
+
         /// <summary>Names of objects whose on/off state an animation changes (menu toggles).</summary>
         public static HashSet<string> ToggledNames(GameObject root)
         {
