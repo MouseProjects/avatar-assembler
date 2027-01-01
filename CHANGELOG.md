@@ -28,6 +28,8 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 ### Fixed
 - Plain-coloured clothes (black stockings, for example) in ranked scenes no longer turn see-through from a distance:
   tiny textures get a proper place in the texture atlas, with a border around every texture.
+- Building only some ranks no longer makes the other ranks' textures blurry. Scenes that already look blurry are right
+  again after building them once more.
 - Props left out of a ranked scene no longer count towards its triangles, so the avatar isn't reduced more than needed.
 
 ## [1.6.1] - 2026-12-16
