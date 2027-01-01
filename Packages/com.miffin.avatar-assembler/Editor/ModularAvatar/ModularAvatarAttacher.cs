@@ -49,7 +49,7 @@ namespace Miffin.AvatarAssembler.ModularAvatar
             return true;
         }
 
-        private static readonly Regex Hips = new Regex("hips?(?![a-z])|pelvis", RegexOptions.IgnoreCase);
+        private static readonly Regex Hips = new Regex("(^|[^a-z])(hips?|pelvis)$", RegexOptions.IgnoreCase);
 
         /// <summary>False when nothing says which bone the part belongs on.</summary>
         private static bool FollowBone(GameObject avatarRoot, GameObject partInstance, RecipePart part, GenerateResult result)

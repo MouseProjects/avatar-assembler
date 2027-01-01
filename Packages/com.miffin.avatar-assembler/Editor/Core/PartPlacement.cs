@@ -14,10 +14,10 @@ namespace Miffin.AvatarAssembler
         /// <summary>1 for an avatar of 1.4 m.</summary>
         public float k = 1f;
         public Vector3 head, eyes;
-        /// <summary>Everything on the head; its skin only; skin of the body.</summary>
+        /// <summary>Skin and hair of the head, without hats; its skin only; skin of the body.</summary>
         public readonly List<Vector3> onHead = new List<Vector3>(), face = new List<Vector3>(), body = new List<Vector3>();
-        public readonly Dictionary<PartSlot, List<Vector3>> own = new Dictionary<PartSlot, List<Vector3>>();
-        public Vector3? tailStart;
+        /// <summary>Where its own tail begins, and how high and how far forward its own ears are fixed.</summary>
+        public Vector3? tailStart, earRoot;
 
         private static readonly Regex FaceShape = new Regex(@"blink|vrc\.v_|mouth|まばたき|口", RegexOptions.IgnoreCase);
         private static readonly Regex FaceName = new Regex(@"face|head|body|顔|素体", RegexOptions.IgnoreCase);
@@ -60,14 +60,9 @@ namespace Miffin.AvatarAssembler
                     if (bone < 0 || bone >= bones.Length) continue;
                     var p = shape.In(verts[i]);
                     var slots = slotOfBone[bone] != PartSlot.None ? slotOfBone[bone] : named;
-                    foreach (var slot in PartSlots.Each(slots))
-                    {
-                        if (!shape.own.TryGetValue(slot, out var list)) shape.own[slot] = list = new List<Vector3>();
-                        list.Add(p);
-                    }
                     if (onHeadBone[bone] && (slots & (PartSlot.Ears | PartSlot.Horns)) == 0)
                     {
-                        shape.onHead.Add(p);
+                        if (isFace || slots == PartSlot.Hair) shape.onHead.Add(p);
                         if (isFace && slots == PartSlot.None) shape.face.Add(p);
                     }
                     else if (isBody && slots == PartSlot.None) shape.body.Add(p);
@@ -77,12 +72,21 @@ namespace Miffin.AvatarAssembler
                         if (smr.sharedMaterials[s] != null && EyeName.IsMatch(smr.sharedMaterials[s].name))
                             iris.AddRange(mesh.GetIndices(s).Distinct().Select(v => shape.In(verts[v])));
                 foreach (var b in bones)
+                {
+                    // The bone at each side nearest the middle; a shared root sits in the middle itself.
+                    if (b != null && slotOf.TryGetValue(b, out var ear) && (ear & (PartSlot.Ears | PartSlot.Horns)) != 0)
+                    {
+                        var at = shape.In(b.position);
+                        var out1 = Mathf.Abs(at.x - shape.head.x);
+                        if (out1 > 0.01f * shape.k && (shape.earRoot == null || out1 < Mathf.Abs(shape.earRoot.Value.x - shape.head.x))) shape.earRoot = at;
+                    }
                     if (hips != null && b != null && slotOf.TryGetValue(b, out var tail) && tail == PartSlot.Tail)
                     {
                         var at = shape.In(b.position);
                         var middle = shape.In(hips.position);
                         if (shape.tailStart == null || (at - middle).sqrMagnitude < (shape.tailStart.Value - middle).sqrMagnitude) shape.tailStart = at;
                     }
+                }
             }
 
             var left = animator.GetBoneTransform(HumanBodyBones.LeftEye);
@@ -90,14 +94,9 @@ namespace Miffin.AvatarAssembler
             if (left != null && right != null) shape.eyes = shape.In((left.position + right.position) / 2f);
             else if (iris.Count > 0) shape.eyes = new Vector3(shape.head.x, (iris.Min(p => p.y) + iris.Max(p => p.y)) / 2f, iris.Average(p => p.z));
             else shape.eyes = shape.head + new Vector3(0, 0.06f, 0.05f) * shape.k;
+            // Human ears, at the sides of the head, say nothing about where animal ears go.
+            if (shape.earRoot != null && shape.earRoot.Value.y < shape.eyes.y + 0.02f * shape.k) shape.earRoot = null;
             return shape;
-        }
-
-        /// <summary>Its own ears on top of the head. Human ears, at the sides, say nothing about where animal ears go.</summary>
-        public List<Vector3> OwnOnTop(PartSlot slots)
-        {
-            var points = PartSlots.Each(slots).Where(own.ContainsKey).SelectMany(s => own[s]).ToList();
-            return points.Count > 0 && PartFit.Mean(points).y > eyes.y + 0.03f * k ? points : new List<Vector3>();
         }
     }
 
@@ -119,7 +118,7 @@ namespace Miffin.AvatarAssembler
             (HumanBodyBones.RightHand, BoneName(@"(right[_ .]?(hand|wrist)|(hand|wrist)[_ .]?(r|right)|r[_ .](hand|wrist))")),
         };
 
-        private static Regex BoneName(string name) => new Regex(@"^(.*[_ .:|])?" + name + "$", RegexOptions.IgnoreCase);
+        private static Regex BoneName(string name) => new Regex(@"^(.*[_ .:|])?" + name + @"([_ .]?(root|bone|joint|\d+))?$", RegexOptions.IgnoreCase);
 
         public static bool IsGlasses(GameObject part, RecipePart recipe) =>
             recipe.slots == PartSlot.None && (Glasses.IsMatch(part.name) || Glasses.IsMatch(System.IO.Path.GetFileName(recipe.libraryPath ?? "")) ||
@@ -167,10 +166,21 @@ namespace Miffin.AvatarAssembler
 
             var slots = recipe.slots;
             PartFit.Fit? fit = null;
+            var firstBone = part.GetComponentsInChildren<SkinnedMeshRenderer>(true).SelectMany(r => r.bones).Where(x => x != null)
+                .OrderByDescending(x => shape.In(x.position).z).FirstOrDefault();
+            var root = firstBone != null ? shape.In(firstBone.position) : (Vector3?)null;
             if (IsGlasses(part, recipe)) fit = PartFit.Glasses(points, shape.face, shape.eyes, shape.head, shape.k);
-            else if (PartSlots.Only(slots, PartSlot.Ears | PartSlot.Horns)) fit = PartFit.OnHead(points, shape.OwnOnTop(slots), shape.onHead, shape.head, shape.k);
-            else if (slots == PartSlot.Tail) fit = PartFit.OnBack(points, shape.tailStart ?? shape.In(bone.position) + Vector3.up * (0.02f * shape.k), shape.body, shape.k);
-            else if (slots == PartSlot.Wings) fit = PartFit.OnBack(points, shape.In(bone.position), shape.body, shape.k);
+            else if (PartSlots.Only(slots, PartSlot.Ears | PartSlot.Horns))
+            {
+                // Chains and studs hang lower than the ears, so only the biggest mesh is measured.
+                var biggest = part.GetComponentsInChildren<Renderer>(true).Where(r => !PropRules.IsEditorOnly(r.transform)).OrderByDescending(PropRules.Triangles).First();
+                var itsHead = OwnBone(part, out var which);
+                var height = itsHead != null && which == HumanBodyBones.Head ? shape.In(itsHead.position).y : 0f;
+                var scale = height > 0.5f && height < 2f ? Mathf.Clamp(shape.head.y / height, 0.6f, 1.6f) : 1f;
+                fit = PartFit.OnHead(Points(biggest).Select(shape.In).ToList(), scale, shape.earRoot, shape.onHead, shape.head, shape.k);
+            }
+            else if (slots == PartSlot.Tail) fit = PartFit.OnBack(points, root, shape.tailStart ?? shape.In(bone.position) + Vector3.up * (0.02f * shape.k), shape.body, shape.k);
+            else if (slots == PartSlot.Wings) fit = PartFit.OnBack(points, null, shape.In(bone.position), shape.body, shape.k);
 
             if (fit == null)
             {
@@ -206,27 +216,17 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>Every drawn point of the part, in world space.</summary>
-        private static IEnumerable<Vector3> Points(GameObject part)
+        private static IEnumerable<Vector3> Points(GameObject part) =>
+            part.GetComponentsInChildren<Renderer>(true).Where(r => !PropRules.IsEditorOnly(r.transform)).SelectMany(Points);
+
+        private static IEnumerable<Vector3> Points(Renderer r)
         {
-            foreach (var r in part.GetComponentsInChildren<Renderer>(true))
-            {
-                if (PropRules.IsEditorOnly(r.transform)) continue;
-                Mesh mesh;
-                Vector3[] verts;
-                if (r is SkinnedMeshRenderer smr && smr.sharedMesh != null)
-                {
-                    mesh = smr.sharedMesh;
-                    verts = HiddenSurfaceRemover.Baked(smr).verts;
-                }
-                else
-                {
-                    mesh = r is MeshRenderer ? r.GetComponent<MeshFilter>()?.sharedMesh : null;
-                    if (mesh == null) continue;
-                    verts = mesh.vertices.Select(r.transform.TransformPoint).ToArray();
-                }
-                // Points left over after a piece was taken out don't count.
-                foreach (var v in Enumerable.Range(0, mesh.subMeshCount).SelectMany(s => mesh.GetIndices(s)).Distinct()) yield return verts[v];
-            }
+            var smr = r as SkinnedMeshRenderer;
+            var mesh = smr != null ? smr.sharedMesh : r is MeshRenderer ? r.GetComponent<MeshFilter>()?.sharedMesh : null;
+            if (mesh == null) return Enumerable.Empty<Vector3>();
+            var verts = smr != null ? HiddenSurfaceRemover.Baked(smr).verts : mesh.vertices.Select(r.transform.TransformPoint).ToArray();
+            // Points left over after a piece was taken out don't count.
+            return Enumerable.Range(0, mesh.subMeshCount).SelectMany(s => mesh.GetIndices(s)).Distinct().Select(v => verts[v]).ToList();
         }
     }
 

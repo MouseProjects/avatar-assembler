@@ -272,7 +272,8 @@ namespace Miffin.AvatarAssembler
         {
             var m = new Mesh();
             r.BakeMesh(m, true);
-            var tr = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one);
+            // useScale: the points are in the renderer's own space, scale included in its matrix.
+            var tr = r.transform.localToWorldMatrix;
             var v = m.vertices.Select(x => tr.MultiplyPoint3x4(x)).ToArray();
             var n = m.normals.Length == v.Length ? m.normals.Select(x => tr.MultiplyVector(x).normalized).ToArray() : new Vector3[v.Length];
             UnityEngine.Object.DestroyImmediate(m);

@@ -22,32 +22,33 @@ namespace Miffin.AvatarAssembler
             public bool Small(float k) => (to - from).magnitude < 0.012f * k && Mathf.Abs(scale - 1f) < 0.1f;
         }
 
+        /// <summary>Ears and horns: they stand on the head a little way in, as deep as such parts are usually sunk.</summary>
+        /// <param name="scale">Size of this avatar compared with the one the part was made for; 1 when unknown.</param>
+        /// <param name="ownRoot">Where the avatar's own ears are fixed to its head, when it has any.</param>
+        /// <param name="head">Hair and skin of the head.</param>
         /// <param name="k">Size of the avatar: 1 for one of 1.4 m.</param>
-        /// <param name="own">The avatar's own ears or horns; empty when it has none.</param>
-        /// <param name="head">Everything on the head, hair too.</param>
-        public static Fit? OnHead(IReadOnlyList<Vector3> part, IReadOnlyList<Vector3> own, IReadOnlyList<Vector3> head, Vector3 headBone, float k)
+        public static Fit? OnHead(IReadOnlyList<Vector3> part, float scale, Vector3? ownRoot, IReadOnlyList<Vector3> head, Vector3 headBone, float k)
         {
-            var mine = Base(part);
-            if (mine == null) return null;
-            if (own.Count > 0)
-            {
-                var theirs = Base(own).Value;
-                var scale = mine.Value.spread > 0.005f && theirs.spread > 0.005f ? Mathf.Clamp(theirs.spread / mine.Value.spread, 0.6f, 1.5f) : 1f;
-                return new Fit { scale = scale, from = mine.Value.centre, to = theirs.centre };
-            }
-            // No ears to go by: both feet of the part rest on the head, a little way in.
-            var from = mine.Value.centre;
-            var to = new Vector3(headBone.x, from.y, headBone.z);
+            var foot = Base(part);
+            if (foot == null) return null;
+            var (from, spread, bottom) = foot.Value;
+            var to = new Vector3(headBone.x, 0, ownRoot?.z ?? headBone.z);
             var tops = new List<float>();
             foreach (var side in new[] { -1f, 1f })
             {
-                var foot = new Vector2(to.x + side * mine.Value.spread, to.z);
-                var near = head.Where(p => (new Vector2(p.x, p.z) - foot).sqrMagnitude < 0.02f * 0.02f * k * k).ToList();
-                if (near.Count > 0) tops.Add(near.Max(p => p.y));
+                var at = new Vector2(to.x + side * spread * scale, to.z);
+                var near = head.Where(p => p.y > headBone.y && (new Vector2(p.x, p.z) - at).sqrMagnitude < 0.02f * 0.02f * k * k).Select(p => p.y).OrderBy(y => y).ToList();
+                // Not the very highest: a single strand can stick out.
+                if (near.Count > 0) tops.Add(near[(int)(0.95f * (near.Count - 1))]);
             }
-            if (tops.Count == 0) return null;
-            to.y = tops.Average() - 0.01f * k + (from.y - mine.Value.bottom);
-            return new Fit { scale = 1f, from = from, to = to };
+            if (tops.Count > 0)
+            {
+                var sunk = Mathf.Min(0.2f * scale * (part.Max(p => p.y) - bottom), 0.03f * k);
+                to.y = tops.Average() - sunk + scale * (from.y - bottom);
+            }
+            else if (ownRoot != null) to.y = ownRoot.Value.y;
+            else return null;
+            return new Fit { scale = scale, from = from, to = to };
         }
 
         /// <summary>The foot of a pair: middle and lowest point of its lower fifth, and how far each side is from the middle.</summary>
@@ -109,13 +110,16 @@ namespace Miffin.AvatarAssembler
         /// <summary>Tails and wings: the end nearest the body goes just into the skin of the back.</summary>
         /// <param name="start">Where the avatar's own tail or wings begin, or the bone they belong on.</param>
         /// <param name="body">Skin of the body.</param>
-        public static Fit? OnBack(IReadOnlyList<Vector3> part, Vector3 start, IReadOnlyList<Vector3> body, float k)
+        /// <param name="root">The part's own first bone, when it has one.</param>
+        public static Fit? OnBack(IReadOnlyList<Vector3> part, Vector3? root, Vector3 start, IReadOnlyList<Vector3> body, float k)
         {
             if (part.Count == 0) return null;
             float front = part.Max(p => p.z), back = part.Min(p => p.z);
             var end = part.Where(p => p.z >= front - Mathf.Max(0.004f * k, 0.03f * (front - back))).ToList();
             var from = Mean(end);
             from.z = front;
+            // The bone is the better guess for the height, when it is at that end: a plug or a bow can hang down there.
+            if (root != null && Mathf.Abs(root.Value.z - front) < Mathf.Max(0.02f * k, 0.05f * (front - back))) from = new Vector3(root.Value.x, root.Value.y, front);
             var skin = body.Where(p => Mathf.Abs(p.y - start.y) < 0.02f * k && Mathf.Abs(p.x - start.x) < 0.02f * k).ToList();
             var to = start;
             if (skin.Count > 0) to.z = skin.Min(p => p.z) + 0.012f * k;
