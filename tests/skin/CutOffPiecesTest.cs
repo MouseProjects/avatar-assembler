@@ -51,6 +51,14 @@ static class T {
     System.Threading.Tasks.Parallel.For(0,15000,i=>{ var a=i*0.01; var n=new Vector3((float)Math.Cos(a),0,(float)Math.Sin(a)); boot.Hides(n*0.08f+Vector3.up*(0.25f+0.5f*i/15000),n); });
     Console.WriteLine($"48,050 cloth triangles: ready in {ready} ms, 15,000 points in {w.ElapsedMilliseconds-ready} ms");
   }
+  // A bow moves as one; a large piece moves point by point; a bow mostly under something else stays.
+  static void Lifts(Action<string,bool,bool> check) {
+    var bow=Bow(0.026f,0.002f); var leg=Tube(0.082f,0.2f,0.8f,30); var v=bow.Concat(leg).ToArray(); var tris=Enumerable.Range(0,v.Length).ToArray();
+    Vector3[] Move(bool under) { var m=v.Select((p,i)=>i>=bow.Length||!under&&p.x<0.088f?new Vector3(p.x,0,p.z).normalized:Vector3.zero).ToArray(); LoosePieces.KeepSmallWhole(v,tris,m,0.17f); return m; }
+    var a=Move(false); check("bow moves as one",a.Take(bow.Length).All(x=>x==a[0])&&a[0].x>0.99f,true);
+    check("leg keeps its own directions",a.Skip(bow.Length).Distinct().Count()>20,true);
+    check("covered bow moves",Move(true).Take(bow.Length).Any(x=>x!=Vector3.zero),false);
+  }
   static void Main(){
     int bad=0; void Check(string n,int got,bool some){ Console.WriteLine($"{n}: {got} dropped {( (got>0)==some?"ok":"WRONG")}"); if((got>0)!=some) bad++; }
     Check("closed shoe", Run(m=>true,true), true);
@@ -61,6 +69,7 @@ static class T {
     Check("no clothes", Run(m=>false,true), false);
     Check("nothing deleted", Run(m=>true,false), false);
     Covers((n,got,want)=>{ Console.WriteLine($"{n}: {(got?"hidden":"stays")} {(got==want?"ok":"WRONG")}"); if(got!=want) bad++; });
+    Lifts((n,got,want)=>{ Console.WriteLine($"{n}: {got} {(got==want?"ok":"WRONG")}"); if(got!=want) bad++; });
     Environment.Exit(bad);
   }
 }
