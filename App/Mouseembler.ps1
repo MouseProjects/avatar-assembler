@@ -91,6 +91,14 @@ Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 Add-Type -Namespace Mouseembler -Name Native -MemberDefinition @'
 [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+[DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr hwnd, string app, string ids);
+[DllImport("uxtheme.dll", EntryPoint = "#135")] static extern int SetPreferredAppMode(int mode);
+// Dark scroll bars (Windows 10 1903 and newer; older versions keep the light ones).
+public static void ScrollBars(IntPtr hwnd, bool dark) {
+    if (Environment.OSVersion.Version.Build < 18362) return;
+    try { SetPreferredAppMode(1); } catch (EntryPointNotFoundException) { }
+    SetWindowTheme(hwnd, dark ? "DarkMode_Explorer" : null, null);
+}
 [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
 '@
 # Groups the window with the Start menu shortcut, so the taskbar shows the Mouseembler icon.
@@ -133,8 +141,17 @@ function Get-Palette {
               Title = $purple }
 }
 
+# Scroll bars follow the theme, also those of a control whose window is only made later.
+$script:themedBars = New-Object 'System.Collections.Generic.HashSet[object]'
+function Set-ScrollBarTheme($c, $t) {
+    if ($script:themedBars.Add($c)) { $c.Add_HandleCreated({ [Mouseembler.Native]::ScrollBars($this.Handle, (Get-Palette).Dark) }) }
+    if ($c.IsHandleCreated) { [Mouseembler.Native]::ScrollBars($c.Handle, $t.Dark) }
+}
+
+$script:paintedButtons = New-Object 'System.Collections.Generic.HashSet[object]'
 function Set-ControlTheme($c, $t) {
     $tag = [string]$c.Tag
+    if ($c.GetType().Name -match '^(TextBox|ListBox|CheckedListBox|VScrollBar|HScrollBar)$' -or ($c -is [System.Windows.Forms.ScrollableControl] -and $c.AutoScroll)) { Set-ScrollBarTheme $c $t }
     switch -Regex ($c.GetType().Name) {
         '^Form$' { $c.BackColor = $t.Back; $c.ForeColor = $t.Text }
         '^Panel$' {
@@ -157,6 +174,8 @@ function Set-ControlTheme($c, $t) {
             $c.ForeColor = $t.Text; $c.BackColor = [System.Drawing.Color]::Transparent
             # Tick boxes and option dots are drawn in the palette (purple with a yellow tick), not Windows blue.
             $c.FlatStyle = 'Flat'
+            # Room between the box and its text.
+            $c.Padding = New-Object System.Windows.Forms.Padding(3, 0, 0, 0)
             if (-not $script:paintedChecks.Contains($c)) {
                 [void]$script:paintedChecks.Add($c)
                 $c.Add_Paint({
@@ -165,7 +184,7 @@ function Set-ControlTheme($c, $t) {
                     $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
                     $size = 14; $y = [int](($s.Height - $size) / 2); $box = New-Object System.Drawing.Rectangle(0, $y, $size, $size)
                     $bg = New-Object System.Drawing.SolidBrush $s.Parent.BackColor
-                    $g.FillRectangle($bg, -1, ($y - 1), ($size + 3), ($size + 3)); $bg.Dispose()
+                    $g.FillRectangle($bg, -1, ($y - 1), ($size + 4), ($size + 3)); $bg.Dispose()
                     $on = if ($s -is [System.Windows.Forms.CheckBox]) { $s.Checked } else { $s.Checked }
                     $fill = New-Object System.Drawing.SolidBrush $(if (-not $s.Enabled) { $p.Border } elseif ($on) { $p.Accent } else { $p.Field })
                     $pen = New-Object System.Drawing.Pen $(if ($on) { $p.Highlight } else { $p.Lavender }), 1.5
@@ -222,6 +241,22 @@ function Set-ControlTheme($c, $t) {
         '^Button$' {
             if ($tag -eq 'lock') { return }   # the padlock keeps its red / green
             $c.FlatStyle = 'Flat'; $c.FlatAppearance.BorderSize = 1
+            # A button that is off: readable, but clearly flat and pale. Windows' own grey is unreadable on dark.
+            if ($script:paintedButtons.Add($c)) {
+                $c.Add_Paint({
+                    param($s, $e)
+                    if ($s.Enabled) { return }
+                    $p = Get-Palette
+                    $back = $s.Parent.BackColor
+                    $fore = [System.Drawing.Color]::FromArgb([int](0.65 * $p.Muted.R + 0.35 * $back.R), [int](0.65 * $p.Muted.G + 0.35 * $back.G), [int](0.65 * $p.Muted.B + 0.35 * $back.B))
+                    $b = New-Object System.Drawing.SolidBrush $back; $pen = New-Object System.Drawing.Pen $p.Border
+                    $e.Graphics.FillRectangle($b, $s.ClientRectangle)
+                    $e.Graphics.DrawRectangle($pen, 0, 0, ($s.Width - 1), ($s.Height - 1))
+                    [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $fore,
+                        ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter))
+                    $b.Dispose(); $pen.Dispose()
+                })
+            }
             if ($tag -eq 'primary') {
                 $c.BackColor = $t.Accent; $c.ForeColor = [System.Drawing.Color]::White; $c.FlatAppearance.BorderColor = $t.Highlight
                 $c.FlatAppearance.BorderSize = 2
@@ -583,6 +618,7 @@ function Invoke-UpdateCheck([bool]$manual) {
 function Show-Settings {
     $f = New-AppForm "$AppName settings" 720 1020
     $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false; $f.AutoScroll = $true
+    $f.AutoScrollMargin = New-Object System.Drawing.Size(0, 20)   # room under the last section
     $note = New-Text $f 'Changes are saved as you make them.' 22 10 'muted'
 
     $c = New-Card $f 'Appearance' 20 36 680 90
@@ -692,7 +728,7 @@ function Show-Settings {
     $c.Controls.Add($vv)
 
     # Blender: reduces the triangles of ranked scenes, without a window.
-    $c = New-Card $f 'Blender' 20 1160 680 148
+    $c = New-Card $f 'Blender' 20 1160 680 168
     $bUse = New-Object System.Windows.Forms.CheckBox; $bUse.AutoSize = $true; $bUse.Location = New-Object System.Drawing.Point(16, 44)
     $bUse.Text = 'Optimise ranked scenes with Blender (runs by itself, in the background)'
     $bUse.Checked = [bool]$settings.useBlender
@@ -702,10 +738,11 @@ function Show-Settings {
     $bBrowse = New-Btn $c 'Browse…' 564 74 100
     $bBox.Add_TextChanged({ if (-not $bBox.Text -or (Test-Path $bBox.Text)) { $settings.blenderPath = $bBox.Text; Save-Settings } })
     $bBrowse.Add_Click({ $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'blender.exe|blender.exe'; if ($d.ShowDialog() -eq 'OK') { $bBox.Text = $d.FileName } })
-    New-Text $c "Leave empty to use the Blender on this PC (5.2 or newer). Without one, a build downloads it once from blender.org." 16 114 'muted' 648 | Out-Null
+    New-Text $c 'Leave empty to use the Blender on this PC (5.2 or newer).' 16 112 'muted' 648 | Out-Null
+    New-Text $c 'Without one, a build downloads it once from blender.org.' 16 134 'muted' 648 | Out-Null
 
     # Marshmallow PB: where the person's own copy is.
-    $c = New-Card $f 'Marshmallow PB (chest physics)' 20 1320 680 116
+    $c = New-Card $f 'Marshmallow PB (chest physics)' 20 1340 680 116
     $mBox = New-Box $c ([string]$settings.marshmallowPath) 16 46 432; $mBox.ReadOnly = $true
     $mFile = New-Btn $c 'File…' 456 44 100
     $mFolder = New-Btn $c 'Folder…' 564 44 100
@@ -748,14 +785,14 @@ $body.BringToFront()
 $W = 860
 
 # Avatar card
-$card = New-Card $body 'Avatar' 20 16 $W 150
+$card = New-Card $body 'Avatar' 20 16 $W 168
 New-Text $card 'Avatar assets folder (a base avatar and the outfits for it; .unitypackage or .zip, subfolders included)' 16 44 'muted' | Out-Null
 $assetsBox = New-Box $card $settings.assetsFolder 16 66 ($W - 150)
 $assetsBrowse = New-Btn $card 'Browse…' ($W - 124) 64 108; $assetsBrowse.Anchor = 'Top,Right'
 $assetsBrowse.Add_Click({ $r = Select-Folder $assetsBox.Text; if ($r) { $assetsBox.Text = $r } })
 New-Text $card 'Project name' 16 104 'muted' | Out-Null
 $nameBox = New-Box $card '' 110 100 260; $nameBox.Anchor = 'Top,Left'
-$info = New-Text $card '' 390 104 'muted' ($W - 406)
+$info = New-Text $card '' 16 136 'muted' ($W - 32)
 
 # Outfits card
 # Shader card: the project's one toon shader, locked once the project is built.
@@ -779,7 +816,7 @@ $cardS.Controls.Add($lookBox)
 New-Text $cardS 'The shader''s own presets. Eyes and textures stay as they are.' 444 98 'muted' ($W - 460) | Out-Null
 $proNote = New-Text $cardS '' 16 128 'muted' ($W - 180)
 $proBtn = New-Btn $cardS 'Change folder…' ($W - 148) 122 132 27; $proBtn.Anchor = 'Top,Right'
-$card2 = New-Card $body 'Outfits' 20 344 $W 310
+$card2 = New-Card $body 'Outfits' 20 344 $W 338
 New-Text $card2 'Outfit for the Excellent and Good scenes (worn all the time there; the base''s own clothes are removed), or All outfits' 16 44 'muted' | Out-Null
 $outfitBox = New-Object System.Windows.Forms.ComboBox
 $outfitBox.DropDownStyle = 'DropDownList'; $outfitBox.Location = New-Object System.Drawing.Point(16, 66); $outfitBox.Width = $W - 32; $outfitBox.Anchor = 'Top,Left,Right'
@@ -791,14 +828,14 @@ $faceBox.Add_CheckedChanged({ $settings.faceTracking = $faceBox.Checked; Save-Se
 $card2.Controls.Add($faceBox)
 $texBox = New-Object System.Windows.Forms.CheckBox
 $texBox.Text = 'Limit texture sizes (main 1024, normal maps / masks 256)'; $texBox.AutoSize = $true
-$texBox.Location = New-Object System.Drawing.Point(480, 102); $texBox.Checked = [bool]$settings.textureLimits
+$texBox.Location = New-Object System.Drawing.Point(16, 130); $texBox.Checked = [bool]$settings.textureLimits
 $texBox.Add_CheckedChanged({ $settings.textureLimits = $texBox.Checked; Save-Settings })
 $card2.Controls.Add($texBox)
 $mpbBox = New-Object System.Windows.Forms.CheckBox
 $mpbBox.Text = 'Marshmallow chest physics (needs your own copy of Marshmallow PB)'; $mpbBox.AutoSize = $true
-$mpbBox.Location = New-Object System.Drawing.Point(16, 130); $mpbBox.Checked = [bool]$settings.marshmallow
+$mpbBox.Location = New-Object System.Drawing.Point(16, 158); $mpbBox.Checked = [bool]$settings.marshmallow
 $card2.Controls.Add($mpbBox)
-$mpbNote = New-Text $card2 '' 480 132 'muted' ($W - 496)
+$mpbNote = New-Text $card2 '' 480 160 'muted' ($W - 496)
 function Update-MarshmallowNote {
     $p = [string]$settings.marshmallowPath
     $mpbNote.Text = if (-not $p) { 'Asks for the file when you tick it.' } elseif (Test-Path -LiteralPath $p) { "Using $(Split-Path -Leaf $p) (change in Settings)" } else { 'File not found; pick it again in Settings.' }
@@ -813,9 +850,9 @@ $mpbBox.Add_CheckedChanged({
     $settings.marshmallow = $mpbBox.Checked; Save-Settings
     Update-MarshmallowNote
 })
-New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 162 'muted' | Out-Null
+New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 190 'muted' | Out-Null
 $comboList = New-Object System.Windows.Forms.CheckedListBox
-$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 184); $comboList.Size = New-Object System.Drawing.Size(($W - 32), 110)
+$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 212); $comboList.Size = New-Object System.Drawing.Size(($W - 32), 110)
 $comboList.Anchor = 'Top,Left,Right'
 $card2.Controls.Add($comboList)
 $comboList.Add_ItemCheck({
@@ -828,11 +865,32 @@ $comboList.Add_ItemCheck({
 $comboList.Add_SelectedIndexChanged({ $comboList.BeginInvoke([Action]{ $comboList.ClearSelected() }) | Out-Null })
 
 # Extra parts card: ears, tails and other add-ons, from the avatar folder and from any other folders.
-$cardP = New-Card $body 'Extra parts' 20 576 $W 392
+$cardP = New-Card $body 'Extra parts' 20 576 $W 408
 New-Text $cardP 'Ears, tails, hair and other add-ons kept in other folders. Add as many folders or files as you like, then tick what this avatar should wear.' 16 42 'muted' ($W - 32) | Out-Null
 $partPaths = New-Object System.Windows.Forms.ListBox
 $partPaths.Location = New-Object System.Drawing.Point(16, 66); $partPaths.Size = New-Object System.Drawing.Size(($W - 156), 94); $partPaths.Anchor = 'Top,Left,Right'
 $partPaths.IntegralHeight = $false
+# Each line shows the folder or file, and behind it why it gives no parts, when it doesn't.
+$script:partSourceNotes = @{}
+$partPaths.DrawMode = 'OwnerDrawFixed'; $partPaths.ItemHeight = 20
+$partPaths.Add_DrawItem({
+    param($s, $e)
+    if ($e.Index -lt 0) { return }
+    $p = Get-Palette
+    $selected = ($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0
+    $b = New-Object System.Drawing.SolidBrush $(if ($selected) { $p.Accent } else { $p.Field })
+    $e.Graphics.FillRectangle($b, $e.Bounds); $b.Dispose()
+    $path = [string]$s.Items[$e.Index]; $note = [string]$script:partSourceNotes[$path]; $noteWidth = 0
+    $middle = [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix
+    if ($note) {
+        $noteWidth = [System.Windows.Forms.TextRenderer]::MeasureText($note, $s.Font).Width + 8
+        $noteColor = if ($selected -or $p.Dark) { $p.Highlight } else { [System.Drawing.Color]::FromArgb(160, 60, 20) }
+        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $note, $s.Font, (New-Object System.Drawing.Rectangle(($e.Bounds.Right - $noteWidth), $e.Bounds.Y, $noteWidth, $e.Bounds.Height)), $noteColor, $middle)
+    }
+    [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $path, $s.Font, (New-Object System.Drawing.Rectangle(($e.Bounds.X + 2), $e.Bounds.Y, [Math]::Max(20, $e.Bounds.Width - $noteWidth - 4), $e.Bounds.Height)),
+        $(if ($selected) { [System.Drawing.Color]::White } else { $p.Text }), ($middle -bor [System.Windows.Forms.TextFormatFlags]::PathEllipsis))
+})
+$partPaths.Add_Resize({ $partPaths.Invalidate() })
 foreach ($p in @($settings.extraPartPaths)) { if ($p) { [void]$partPaths.Items.Add([string]$p) } }
 $cardP.Controls.Add($partPaths)
 $partAddDir = New-Btn $cardP 'Add folder…' ($W - 130) 66 114 28; $partAddDir.Anchor = 'Top,Right'
@@ -840,7 +898,7 @@ $partAddFile = New-Btn $cardP 'Add files…' ($W - 130) 99 114 28; $partAddFile.
 $partRemove = New-Btn $cardP 'Remove' ($W - 130) 132 114 28; $partRemove.Anchor = 'Top,Right'
 
 $partGrid = New-Object System.Windows.Forms.DataGridView
-$partGrid.Location = New-Object System.Drawing.Point(16, 172); $partGrid.Size = New-Object System.Drawing.Size(($W - 32), 170); $partGrid.Anchor = 'Top,Left,Right'
+$partGrid.Location = New-Object System.Drawing.Point(16, 172); $partGrid.Size = New-Object System.Drawing.Size(($W - 32), 186); $partGrid.Anchor = 'Top,Left,Right'
 $partGrid.AllowUserToAddRows = $false; $partGrid.AllowUserToDeleteRows = $false; $partGrid.AllowUserToResizeRows = $false
 $partGrid.RowHeadersVisible = $false; $partGrid.MultiSelect = $false; $partGrid.EditMode = 'EditOnEnter'
 $partGrid.AutoSizeColumnsMode = 'Fill'; $partGrid.BorderStyle = 'FixedSingle'; $partGrid.RowTemplate.Height = 26
@@ -862,8 +920,8 @@ foreach ($col in @(@('use', 'Use', 'Check', 40), @('name', 'Package', 'Text', 27
 [void]$partGrid.Columns['slot'].Items.AddRange([object[]]@($partSlotOf.Keys))
 [void]$partGrid.Columns['mode'].Items.AddRange([object[]]@($PartModes['add'], $PartModes['replace'], $PartModes['full']))
 $cardP.Controls.Add($partGrid)
-$partNote = New-Text $cardP 'Side by side: worn next to the avatar''s own, with a menu toggle. Replace: its own part is taken off.' 16 348 'muted' ($W - 32)
-$partNote2 = New-Text $cardP 'Both go in every ticked rank. Full scene only: a menu toggle in the Full scene. The imported avatar is never changed.' 16 369 'muted' ($W - 32)
+$partNote = New-Text $cardP 'Side by side: worn next to the avatar''s own, with a menu toggle. Replace: its own part is taken off.' 16 364 'muted' ($W - 32)
+$partNote2 = New-Text $cardP 'Both go in every ticked rank. Full scene only: a menu toggle in the Full scene. The imported avatar is never changed.' 16 385 'muted' ($W - 32)
 
 # Performance ranks card: which scenes to make.
 $cardR = New-Card $body 'Performance ranks' 20 638 $W 118
@@ -886,8 +944,8 @@ foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
 }
 
 # VRM card: VRM files for apps outside VRChat. VRM has no menus, so each outfit becomes its own file.
-$cardV = New-Card $body 'VRM export' 20 768 $W 100
-New-Text $cardV 'Make a .vrm for each outfit (and the base''s own clothes), with MToon materials, expressions and spring bones. Saved in the project''s VRM Exports folder.' 16 42 'muted' ($W - 32) | Out-Null
+$cardV = New-Card $body 'VRM export' 20 768 $W 122
+New-Text $cardV 'Makes a .vrm for each outfit and the base''s own clothes, with MToon materials, expressions and spring bones.' 16 42 'muted' ($W - 32) | Out-Null
 $vrmBoxes = [ordered]@{}
 $vx = 16
 foreach ($app in $VrmAppInfo.Keys) {
@@ -903,7 +961,7 @@ foreach ($app in $VrmAppInfo.Keys) {
     $vrmBoxes[$app] = $cb
     $vx += 200
 }
-$vrmNote = New-Text $cardV 'Author name and the companion app''s VRM version are in Settings.' ($vx + 20) 70 'muted' ($W - $vx - 36)
+$vrmNote = New-Text $cardV 'Saved in the project''s VRM Exports folder. Author name and the companion app''s VRM version are in Settings.' 16 94 'muted' ($W - 32)
 
 # Build row
 $buildBtn = New-Btn $body 'Build avatar project' 20 880 220 44 'primary'
@@ -941,8 +999,9 @@ function Update-MainInfo {
     Update-MarshmallowNote
     if (Get-Command Update-ShaderList -ErrorAction SilentlyContinue) { Update-ShaderList; Update-ShaderLock }
     $u = try { Find-Unity $settings.unityPath } catch { $null }
-    $info.Text = "Projects go in $($settings.projectsFolder)  ·  " + $(if ($u) { "Unity $(Get-UnityExeVersion $u)" } else { 'Unity not found (Settings)' }) +
-        "  ·  $(@($settings.shaderPaths | Where-Object { $_ }).Count) extra shader package(s)"
+    # The folder last: it is the one that can be too long for the line.
+    $info.Text = $(if ($u) { "Unity $(Get-UnityExeVersion $u)" } else { 'Unity not found (Settings)' }) +
+        "  ·  $(@($settings.shaderPaths | Where-Object { $_ }).Count) extra shader package(s)  ·  Projects go in $($settings.projectsFolder)"
 }
 
 $firstOutfitLabel = '(the first outfit found)'
@@ -968,9 +1027,12 @@ function Update-PartList {
         [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
         $script:partItems = @(Get-PartCandidates $assetsBox.Text @($partPaths.Items | ForEach-Object { [string]$_ }))
         foreach ($i in $script:partItems) {
-            $saved = $script:partChoices | Where-Object { $_.avatar -eq $assetsBox.Text -and $_.path -eq $i.Path } | Select-Object -First 1
+            # A choice made for the zip also counts for the package unpacked from it.
+            $mine = @($script:partChoices | Where-Object { $_.avatar -eq $assetsBox.Text })
+            $saved = @($mine | Where-Object { $_.path -eq $i.Path }) + @($mine | Where-Object { $i.Zips -contains $_.path }) | Select-Object -First 1
+            $justAdded = $script:partsJustAdded -contains $i.Path
             # In the avatar folder ears and tails were always added to the Full scene; that stays until changed.
-            $use = if ($saved) { [bool]$saved.use } else { -not $i.Extra -and $i.Slots -ne 'hair' -or $script:partsJustAdded -contains $i.Path }
+            $use = if ($justAdded) { $true } elseif ($saved) { [bool]$saved.use } else { -not $i.Extra -and $i.Slots -ne 'hair' }
             $slots = if ($saved) { [string]$saved.slots } else { $i.Slots }
             $mode = if ($saved -and $PartModes.Contains([string]$saved.mode)) { [string]$saved.mode } elseif ($i.Slots -eq 'hair') { 'replace' } elseif ($i.Extra) { 'add' } else { 'full' }
             $label = Get-SlotLabel $slots
@@ -979,11 +1041,21 @@ function Update-PartList {
             $partGrid.Rows[$n].Tag = $i
             foreach ($cell in 'name', 'where') { $partGrid.Rows[$n].Cells[$cell].ToolTipText = $i.Path }
         }
+        # Remembered right away, or the tick of an added file would be gone the next time the window opens.
+        if ($script:partsJustAdded.Count -and $assetsBox.Text -and (Test-Path -LiteralPath $assetsBox.Text)) {
+            foreach ($row in $partGrid.Rows) { if ($script:partsJustAdded -contains $row.Tag.Path) { Set-PartChoice (Get-PartRow $row) } }
+            $script:partsJustAdded = @()
+            Save-PartChoices $script:partChoices
+        }
+        $partPaths.Invalidate()
     } finally { $script:partsLoading = $false; [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default }
 }
 function Get-PartRow($row) {
     $mode = @($PartModes.Keys | Where-Object { $PartModes[$_] -eq [string]$row.Cells['mode'].Value })[0]
     [pscustomobject]@{ avatar = $assetsBox.Text; path = $row.Tag.Path; use = [bool]$row.Cells['use'].Value; slots = $partSlotOf[[string]$row.Cells['slot'].Value]; mode = $mode }
+}
+function Set-PartChoice($choice) {
+    $script:partChoices = @($script:partChoices | Where-Object { $_.avatar -ne $choice.avatar -or $_.path -ne $choice.path }) + $choice
 }
 $partGrid.Add_CurrentCellDirtyStateChanged({ if ($partGrid.IsCurrentCellDirty) { [void]$partGrid.CommitEdit([System.Windows.Forms.DataGridViewDataErrorContexts]::Commit) } })
 $partGrid.Add_DataError({ param($s, $e) $e.ThrowException = $false })
@@ -1000,8 +1072,7 @@ $partGrid.Add_CellValueChanged({
             [void]$partGrid.RefreshEdit()   # the open drop-down keeps the refused choice otherwise
         }
     } finally { $script:partsLoading = $false }
-    $choice = Get-PartRow $row
-    $script:partChoices = @($script:partChoices | Where-Object { $_.avatar -ne $choice.avatar -or $_.path -ne $choice.path }) + $choice
+    Set-PartChoice (Get-PartRow $row)
     Save-PartChoices $script:partChoices
 })
 # The tick boxes match the rest of the window (purple with a yellow tick).

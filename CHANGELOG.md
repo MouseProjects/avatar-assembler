@@ -71,6 +71,11 @@ Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 - **Magenta outfits.** When a creator ships an outfit's materials or textures as a separate package, that package is now
   found in the avatar folder (for an extra part from elsewhere: in that part's own folder) and imported with it. Packages with only PSD files are left out.
 - The build report now warns when a mesh still has no material, and names it.
+- **Files added to Extra parts keep their tick** after Mouseembler is closed and opened again.
+- An added folder with no usable parts says why in the list, for example that a .7z has to be unpacked first. A zip and
+  the package unpacked from it are listed once, also when their names differ.
+- The window shows the Unity version, the VRM and the Blender texts in full, dark mode has dark scroll bars, and buttons
+  that are switched off can be read but no longer look usable.
 - **Extra parts left out without a word** when the avatar folder also holds a body add-on that looks like a second avatar.
   They now go on the real avatar, and the report names every extra part that could not be used, with the reason.
 - **The avatar's own clothes showing under an outfit** when they sit in a group, like Kaguya's school outfit. They are
