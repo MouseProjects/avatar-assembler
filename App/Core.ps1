@@ -1117,6 +1117,14 @@ function Get-PartChoices {
     if (-not (Test-Path $PartChoicesFile)) { return @() }
     try { return @((Get-Content $PartChoicesFile -Raw -Encoding utf8 | ConvertFrom-Json).choices | Where-Object { $_ }) } catch { return @() }
 }
+# Parts can be added before an avatar folder is picked. Those choices have no avatar yet and go to the first one picked.
+function Move-PartChoices($choices, [string]$avatar) {
+    $waiting = @($choices | Where-Object { -not $_.avatar })
+    if (-not $avatar -or -not $waiting.Count) { return @($choices) }
+    $paths = @($waiting | ForEach-Object { $_.path })
+    @($choices | Where-Object { $_.avatar -and -not ($_.avatar -eq $avatar -and $paths -contains $_.path) })
+    $waiting | ForEach-Object { [pscustomobject]@{ avatar = $avatar; path = $_.path; use = $_.use; slots = $_.slots; mode = $_.mode } }
+}
 function Save-PartChoices($choices) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $PartChoicesFile) | Out-Null
     (@{ choices = @($choices) } | ConvertTo-Json -Depth 4) | Set-Content $PartChoicesFile -Encoding utf8

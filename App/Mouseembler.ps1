@@ -1019,6 +1019,8 @@ $script:partsLoading = $false
 $script:partChoices = @(Get-PartChoices)
 # Files added one by one are meant for this avatar, so they start ticked; a folder can hold a whole collection.
 $script:partsJustAdded = @()
+# The avatar folder the choices belong to; empty until there is one.
+function Get-PartAvatar { if ($assetsBox.Text -and (Test-Path -LiteralPath $assetsBox.Text)) { $assetsBox.Text } else { '' } }
 function Update-PartList {
     $script:partsLoading = $true
     try {
@@ -1026,9 +1028,14 @@ function Update-PartList {
         $partGrid.Rows.Clear()
         [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
         $script:partItems = @(Get-PartCandidates $assetsBox.Text @($partPaths.Items | ForEach-Object { [string]$_ }))
+        $avatar = Get-PartAvatar
+        if ($avatar -and @($script:partChoices | Where-Object { -not $_.avatar }).Count) {
+            $script:partChoices = @(Move-PartChoices $script:partChoices $avatar)
+            Save-PartChoices $script:partChoices
+        }
         foreach ($i in $script:partItems) {
             # A choice made for the zip also counts for the package unpacked from it.
-            $mine = @($script:partChoices | Where-Object { $_.avatar -eq $assetsBox.Text })
+            $mine = @($script:partChoices | Where-Object { [string]$_.avatar -eq $avatar })
             $saved = @($mine | Where-Object { $_.path -eq $i.Path }) + @($mine | Where-Object { $i.Zips -contains $_.path }) | Select-Object -First 1
             $justAdded = $script:partsJustAdded -contains $i.Path
             # In the avatar folder ears and tails were always added to the Full scene; that stays until changed.
@@ -1042,7 +1049,7 @@ function Update-PartList {
             foreach ($cell in 'name', 'where') { $partGrid.Rows[$n].Cells[$cell].ToolTipText = $i.Path }
         }
         # Remembered right away, or the tick of an added file would be gone the next time the window opens.
-        if ($script:partsJustAdded.Count -and $assetsBox.Text -and (Test-Path -LiteralPath $assetsBox.Text)) {
+        if ($script:partsJustAdded.Count) {
             foreach ($row in $partGrid.Rows) { if ($script:partsJustAdded -contains $row.Tag.Path) { Set-PartChoice (Get-PartRow $row) } }
             $script:partsJustAdded = @()
             Save-PartChoices $script:partChoices
@@ -1052,7 +1059,7 @@ function Update-PartList {
 }
 function Get-PartRow($row) {
     $mode = @($PartModes.Keys | Where-Object { $PartModes[$_] -eq [string]$row.Cells['mode'].Value })[0]
-    [pscustomobject]@{ avatar = $assetsBox.Text; path = $row.Tag.Path; use = [bool]$row.Cells['use'].Value; slots = $partSlotOf[[string]$row.Cells['slot'].Value]; mode = $mode }
+    [pscustomobject]@{ avatar = [string](Get-PartAvatar); path = $row.Tag.Path; use = [bool]$row.Cells['use'].Value; slots = $partSlotOf[[string]$row.Cells['slot'].Value]; mode = $mode }
 }
 function Set-PartChoice($choice) {
     $script:partChoices = @($script:partChoices | Where-Object { $_.avatar -ne $choice.avatar -or $_.path -ne $choice.path }) + $choice

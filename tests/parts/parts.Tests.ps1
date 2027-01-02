@@ -49,6 +49,11 @@ try {
     Check 'labels' "$(Get-SlotLabel 'ears,tail')|$(Get-SlotLabel '')" 'Ears + tail|Other accessory'
     Save-PartChoices @([pscustomobject]@{ avatar = 'a'; path = 'b'; use = $true; slots = 'ears'; mode = 'replace' })
     Check 'choices kept' (@(Get-PartChoices)[0].mode) 'replace'
+    # Added before there is an avatar folder, then closed, reopened, and an avatar picked.
+    Save-PartChoices @([pscustomobject]@{ avatar = ''; path = 'b'; use = $true; slots = 'ears'; mode = 'add' }, [pscustomobject]@{ avatar = 'a'; path = 'b'; use = $false; slots = 'ears'; mode = 'add' }, [pscustomobject]@{ avatar = 'z'; path = 'b'; use = $false; slots = ''; mode = 'add' })
+    Check 'no avatar yet: kept as they are' (@(Move-PartChoices (Get-PartChoices) '') | ForEach-Object { "$($_.avatar)/$($_.use)" }) '/True a/False z/False'
+    Save-PartChoices @(Move-PartChoices (Get-PartChoices) 'a')
+    Check 'the first avatar gets them' (@(Get-PartChoices) | ForEach-Object { "$($_.avatar)/$($_.path)/$($_.use)" }) 'z/b/False a/b/True'
 } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 if ($failed) { Write-Host "$failed check(s) failed."; exit 1 }
 Write-Host 'All part list checks passed.'
