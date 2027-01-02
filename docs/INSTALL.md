@@ -69,13 +69,25 @@ again after a few months.
 1. In the main window, click **Browse…** next to **Avatar assets folder** and pick the folder with your
    avatar's packages.
 2. Check the **Project name** (it is made from the folder name).
-3. Pick the **Shader**: Poiyomi Toon or lilToon (both free, downloaded for you), or a paid shader you added in
-   Settings. Every material is converted to it. After the first build the shader is locked (red padlock); click the
+3. Pick the **Shader**: Poiyomi Toon or lilToon (both free, downloaded for you), **Poiyomi Pro**, or another
+   paid shader you added in Settings. Poiyomi Pro is paid and not included: Mouseembler asks for the folder with your
+   own Poiyomi Pro .unitypackage (extract it first if it came in a .zip). Every material is converted to it. After the first build the shader is locked (red padlock); click the
    padlock to change it. Mouseembler warns that two shaders in one project can cause errors and offers to remove the old
    one first, which is recommended.
+   **Look** puts one of the shader's own presets on the avatar, for example Anime for lilToon or QuickCel for Poiyomi.
+   Leave it on **As the creators made it** to change nothing. You can pick another look on any later build.
+   Outlines always show in the Full scene. Excellent and Good pack materials together, and so can Medium and Poor; packed
+   scenes get the look's shading but no outlines. A material
+   that is locked in Poiyomi keeps its own look, and so does one that a menu toggle swaps in.
 4. Optional:
    - **Outfit for the Excellent and Good scenes**: the outfit those scenes wear, or **All outfits** for a folder
      per outfit with every rank.
+   - **Marshmallow chest physics**: needs your own copy of [Marshmallow PB](https://booth.pm/ja/items/4511536) (paid).
+     The first time you tick it, pick the file you downloaded or the folder it is in; pick the folder if you also have the
+     additional preset packs. Goes in the Poor and Full scenes only, because it uses 18 PhysBones. Without a preset for
+     your avatar it is fitted automatically, so try it in Play mode before uploading. The avatar needs left and right breast
+     bones; one without them (Karin, for example) is built without it and the report says so. Marshmallow PB's licence does not
+     allow selling or sharing an avatar with it inside.
    - **Set up face and eye tracking**: only does something if the avatar has face tracking blendshapes.
    - **Limit texture sizes** (on by default): main textures at most 1024, normal maps, masks and alpha maps at most 256.
 4. **Performance ranks**: tick the ranks you want a scene for (Excellent, Good, Medium, Poor, Full). Ranked scenes
@@ -115,10 +127,13 @@ Open **Settings** at the top right of the main window. Changes are saved as you 
 - **Updates**: tick to check for new versions automatically, or click **Check now**.
 - **Unity**: the Unity.exe in use, **Browse…**, **Find again**, **Install Unity** and **Open Unity Hub**.
 - **Projects folder**, and whether new projects are added to the **VRChat Creator Companion / ALCOM** project list.
-- **Paid / extra shaders**: .unitypackage files of shaders you bought (for example Poiyomi Pro). They then appear in the Shader box on the main window.
+- **Paid / extra shaders**: .unitypackage files of other shaders you bought (Poiyomi Pro has its own entry in the Shader box). They then appear in the Shader box on the main window.
 - **Package versions**: leave on **Newest compatible** (recommended) or pick a specific VRChat SDK, Modular Avatar,
   AAO or Meshia version, for example to stay on one you know works.
 - **Platforms**, and **Run setup again**.
+- **Blender**: ranked scenes are reduced with Blender, in the background. Turn it off here, or pick a blender.exe. Left empty,
+  the Blender on your PC is used (5.2 or newer); without one, the first build downloads it from blender.org (about 400 MB).
+- **Marshmallow PB**: where your copy is.
 - **VRM export**: the author name written into VRM files, and the VRM version the AI companion app reads
   (VRM 1.0 by default, or 0.x for older apps).
 
@@ -144,5 +159,6 @@ by hand if you want them gone.
 | "Could not download the … package list" | Check your internet connection. After one successful build, the saved package lists are used when offline. |
 | Install Unity seems stuck | Unity is several GB. The status line updates as Unity Hub reports progress. Its log is `%LOCALAPPDATA%\Mouseembler\unity-install.log`. |
 | A scene did not reach the rank | VRChat counts every mesh and material, including hidden outfits. The report says what is over the limit. |
+| "Blender could not reduce this scene" | The build carries on and Meshia reduces the scene inside Unity. The reason is in the same line and in `<project>\Logs\avatar-assembler-generate.log`. |
 | Windows SmartScreen blocks the installer | Click **More info > Run anyway**. |
 | Something else failed | The log in the main window says why. Unity's own logs are in `<project>\Logs`. |

@@ -35,6 +35,8 @@ namespace Miffin.AvatarAssembler
                 result.Add(CheckSeverity.Warning, "The base has no humanoid Animator. Outfit merging needs a humanoid base.");
 
             var baseIds = recipe.BaseIds();
+            // Before any part is on it: parts are fitted to the avatar itself, not to each other.
+            PartPlacement.Avatar = recipe.data.parts.Any(p => p != null && p.enabled && p.kind != AssetKind.Outfit) ? AvatarShape.Measure(root) : null;
             foreach (var part in recipe.data.parts)
             {
                 if (part == null || !part.enabled) continue;
@@ -58,6 +60,15 @@ namespace Miffin.AvatarAssembler
                 instance.transform.localRotation = Quaternion.identity;
                 result.Add(CheckSeverity.Ok, $"Placed {part.kind}: {prefab.name}");
                 placed?.Add(new PlacedPart { part = part, instance = instance });
+
+                part.madeForAvatar = partBases != null && partBases.Intersect(baseIds, StringComparer.OrdinalIgnoreCase).Any();
+                part.fromAvatarFolder = partBases != null && partBases.Count == 0 && string.IsNullOrEmpty(part.LibraryItem.absolutePath);
+                try { PartStripper.TakeOutUnpicked(instance, part, recipe, result); }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                    result.Add(CheckSeverity.Warning, $"Extra part {prefab.name}: could not check it for pieces that were not picked ({e.Message}).");
+                }
 
                 var handled = false;
                 foreach (var attacher in TargetRegistry.Attachers)

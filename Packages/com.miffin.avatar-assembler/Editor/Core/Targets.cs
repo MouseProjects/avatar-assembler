@@ -71,6 +71,13 @@ namespace Miffin.AvatarAssembler
         public IAvatarTarget target;
         public List<PlacedPart> parts = new List<PlacedPart>();
         public GenerateResult result;
+        /// <summary>Blend shapes switched on to hide a replaced part; outfit fixes must not reset them.</summary>
+        public HashSet<string> keepShapes = new HashSet<string>();
+
+        // Physics a tool adds at upload (chest physics, for example): the rank budgets leave room for it.
+        public int reservedPhysBones, reservedPhysBoneTransforms, reservedColliders, reservedCollisionChecks;
+        /// <summary>Components the budgets must not remove.</summary>
+        public HashSet<UnityEngine.Component> keep = new HashSet<UnityEngine.Component>();
     }
 
     /// <summary>

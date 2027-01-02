@@ -29,16 +29,23 @@ param(
     # Installs Unity Hub (if missing) and the Unity version VRChat uses. -Platforms vrchat-pc,vrchat-quest
     [switch]$InstallUnity,
     [string]$Platforms = 'vrchat-pc',
-    # The project's one shader: poiyomi-toon, liltoon, or the path of a shader .unitypackage.
+    # The project's one shader: poiyomi-toon, liltoon, poiyomi-pro (from the folder in Settings), or the path of a shader .unitypackage.
     [string]$Shader,
     # When the project already has another shader: remove it and convert every material to the new one.
     [switch]$ReplaceShader,
+    # The look put on the scenes' material copies (a key of $ShaderPresets in Core.ps1). Default: as the creators made it.
+    [string]$ShaderPreset = '',
     # Keep texture sizes as they are (by default main textures are capped at 1024 and the rest at 256).
     [switch]$NoTextureLimits,
     # Which scenes to build, comma separated (Excellent,Good,Medium,Poor,Full). Empty means all.
     [string]$Ranks = '',
     # VRM files to make, comma separated: vseeface, companion. One .vrm per outfit for each.
-    [string]$Vrm = ''
+    [string]$Vrm = '',
+    # Ears, tails and other add-ons: a JSON file { "parts": [ { "path": "D:\\Ears.unitypackage", "slots": "ears", "mode": "replace" } ] }.
+    # slots: ears, tail, hair, horns, wings (comma separated) or empty. mode: add, replace, full or skip.
+    [string]$Parts = '',
+    # Set up Marshmallow PB chest physics from your own copy: its .unitypackage or .zip, or the folder it is in.
+    [string]$Marshmallow = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,7 +73,9 @@ if ($Run) {
     if (-not $ProjectsFolder) { $ProjectsFolder = $s.projectsFolder }
     try {
         $r = Invoke-Build $Assets $Shaders $ProjectsFolder $ProjectName $UnityPath $RankOutfit $FaceTracking.IsPresent $AllOutfits.IsPresent @(if ($ComboOutfits) { $ComboOutfits -split '\|' }) $ComboRank $Shader $ReplaceShader.IsPresent (-not $NoTextureLimits.IsPresent) @(if ($Ranks) { $Ranks -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } }) `
-            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } })
+            -vrmApps @(if ($Vrm) { $Vrm -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } }) -shaderPreset $ShaderPreset `
+            -partsFile $Parts `
+            -marshmallowPath $Marshmallow
         if ($OpenWhenDone) { Start-Process $r.Unity -ArgumentList @('-projectPath', "`"$($r.ProjectDir)`"") | Out-Null }
         exit 0
     } catch {
@@ -203,6 +212,13 @@ function Set-ControlTheme($c, $t) {
                 }
             }
         }
+        '^DataGridView$' {
+            $c.EnableHeadersVisualStyles = $false; $c.BackgroundColor = $t.Field; $c.GridColor = $t.Border
+            $c.DefaultCellStyle.BackColor = $t.Field; $c.DefaultCellStyle.ForeColor = $t.Text
+            $c.DefaultCellStyle.SelectionBackColor = $t.Field; $c.DefaultCellStyle.SelectionForeColor = $t.Text
+            $c.ColumnHeadersDefaultCellStyle.BackColor = $t.Header; $c.ColumnHeadersDefaultCellStyle.ForeColor = [System.Drawing.Color]::White
+            $c.ColumnHeadersDefaultCellStyle.SelectionBackColor = $t.Header
+        }
         '^Button$' {
             if ($tag -eq 'lock') { return }   # the padlock keeps its red / green
             $c.FlatStyle = 'Flat'; $c.FlatAppearance.BorderSize = 1
@@ -294,8 +310,9 @@ function New-Btn($parent, [string]$text, [int]$x, [int]$y, [int]$w, [int]$h = 30
     return $b
 }
 
-function Select-Folder([string]$start) {
+function Select-Folder([string]$start, [string]$description = '') {
     $d = New-Object System.Windows.Forms.FolderBrowserDialog
+    if ($description) { $d.Description = $description }
     if ($start -and (Test-Path $start)) { $d.SelectedPath = $start }
     if ($d.ShowDialog() -eq 'OK') { return $d.SelectedPath }
     return $null
@@ -303,6 +320,59 @@ function Select-Folder([string]$start) {
 
 function Show-Message([string]$text, [string]$buttons = 'OK') {
     [System.Windows.Forms.MessageBox]::Show($text, $AppName, $buttons)
+}
+
+# Asks for the folder with the person's own Poiyomi Pro package and remembers it. $false when they cancel.
+function Select-PoiyomiProFolder {
+    while ($true) {
+        $r = Select-Folder ([string]$settings.poiyomiProFolder) 'Poiyomi Pro is a paid shader. Choose the folder with your own Poiyomi Pro .unitypackage (subfolders are searched too).'
+        if (-not $r) { return $false }
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+        $pro = Find-PoiyomiPro $r
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default
+        if ($pro) { $settings.poiyomiProFolder = $r; Save-Settings; return $true }
+        if ((Show-Message "There is no Poiyomi Pro .unitypackage in that folder:`r`n$r`r`n`r`nIf your download is a .zip, extract it first. Choose another folder?" 'OKCancel') -ne 'OK') { return $false }
+    }
+}
+
+# ---------------------------------------------------------------- Marshmallow PB (the person's own copy)
+
+# Remembers a picked file or folder if Marshmallow PB is really in it. Returns $true when it was saved.
+function Set-MarshmallowPath([string]$path) {
+    if (-not $path) { return $false }
+    $found = Get-MarshmallowPackages $path
+    if ($found.Error) { Show-Message "$($found.Error)`r`n`r`nPick the Marshmallow PB .unitypackage or .zip you downloaded from Booth, or the folder it is in." | Out-Null; return $false }
+    $settings.marshmallowPath = $path; Save-Settings
+    return $true
+}
+
+function Select-MarshmallowFile {
+    $d = New-Object System.Windows.Forms.OpenFileDialog
+    $d.Title = 'Pick your Marshmallow PB package'; $d.Filter = 'Marshmallow PB (*.unitypackage;*.zip)|*.unitypackage;*.zip'
+    if ($d.ShowDialog() -eq 'OK') { return $d.FileName }
+    return $null
+}
+
+# Asks where Marshmallow PB is, or offers to buy it. Returns $true once a working location is saved.
+function Show-MarshmallowPrompt {
+    $f = New-AppForm 'Marshmallow chest physics' 620 270
+    $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $t = New-Text $f 'Where is your copy of Marshmallow PB?' 20 18 'text'; $t.Font = $FontCard
+    $m = New-Text $f ('Pick the file you downloaded from Booth (.unitypackage or .zip), or the folder it is in. A folder also picks up the ' +
+        'additional avatar presets. Mouseembler remembers it; you can change it later in Settings.') 20 48 'muted'
+    $m.AutoSize = $false; $m.Size = New-Object System.Drawing.Size(580, 56)
+    $file = New-Btn $f 'Choose file…' 20 114 140 34 'primary'
+    $folder = New-Btn $f 'Choose folder…' 170 114 140 34
+    $n = New-Text $f 'Don''t have it? It is a paid asset by wataameya, sold on Booth. Buy and download it there, then pick it here.' 20 164 'muted'
+    $n.AutoSize = $false; $n.Size = New-Object System.Drawing.Size(580, 38)
+    $buy = New-Btn $f 'Buy it on Booth…' 20 214 180 34
+    $cancel = New-Btn $f 'Cancel' 500 214 100 34
+    $file.Add_Click({ if (Set-MarshmallowPath (Select-MarshmallowFile)) { $f.DialogResult = 'OK' } })
+    $folder.Add_Click({ if (Set-MarshmallowPath (Select-Folder $settings.marshmallowPath)) { $f.DialogResult = 'OK' } })
+    # The window stays open, so the file can be picked once it is bought and downloaded.
+    $buy.Add_Click({ Start-Process $MarshmallowUrl })
+    $cancel.Add_Click({ $f.DialogResult = 'Cancel' })
+    return ($f.ShowDialog() -eq 'OK')
 }
 
 # ---------------------------------------------------------------- Unity install worker (used by setup and settings)
@@ -424,7 +494,7 @@ function Show-SetupWizard {
     $pBox = New-Box $c $settings.projectsFolder 16 72 540
     $pBrowse = New-Btn $c 'Browse…' 564 70 100
     $pBrowse.Add_Click({ $r = Select-Folder $pBox.Text; if ($r) { $pBox.Text = $r } })
-    New-Text $c 'Paid shaders you own (optional, e.g. Poiyomi Pro .unitypackage). Poiyomi Toon and lilToon are built in.' 16 112 'muted' 640 | Out-Null
+    New-Text $c 'Other paid shaders you own (optional). For Poiyomi Pro, pick it as the shader and choose its folder.' 16 112 'muted' 640 | Out-Null
     $sBox = New-Object System.Windows.Forms.ListBox; $sBox.Location = New-Object System.Drawing.Point(16, 136); $sBox.Size = New-Object System.Drawing.Size(540, 110)
     foreach ($s in @($settings.shaderPaths)) { if ($s) { [void]$sBox.Items.Add($s) } }
     $c.Controls.Add($sBox)
@@ -441,8 +511,12 @@ function Show-SetupWizard {
     New-Text $c 'Default shader for new projects (you pick one per project on the main window)' 16 318 'muted' | Out-Null
     $defShader = New-Object System.Windows.Forms.ComboBox; $defShader.DropDownStyle = 'DropDownList'
     $defShader.Location = New-Object System.Drawing.Point(16, 338); $defShader.Width = 300
-    foreach ($k in $FreeShaders.Keys) { [void]$defShader.Items.Add($FreeShaders[$k].Label) }
-    $defShader.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($FreeShaders.Keys), [string]$settings.defaultShader))
+    $defChoices = @($FreeShaders.Keys) + $PoiyomiPro
+    foreach ($k in $defChoices) { [void]$defShader.Items.Add((Get-ShaderLabel $k)) }
+    $defShader.SelectedIndex = [Math]::Max(0, [array]::IndexOf($defChoices, [string]$settings.defaultShader))
+    $defShader.Add_SelectionChangeCommitted({
+        if ($defChoices[$defShader.SelectedIndex] -eq $PoiyomiPro -and -not (Select-PoiyomiProFolder)) { $defShader.SelectedIndex = 0 }
+    })
     $c.Controls.Add($defShader)
 
     # 5. Updates
@@ -471,7 +545,7 @@ function Show-SetupWizard {
         $settings.shaderPaths = @($sBox.Items | ForEach-Object { [string]$_ })
         $settings.autoUpdate = $upd.Checked
         $settings.addToVcc = $vccChk.Checked
-        $settings.defaultShader = @($FreeShaders.Keys)[$defShader.SelectedIndex]
+        $settings.defaultShader = $defChoices[$defShader.SelectedIndex]
         $settings.setupDone = $true
         Save-Settings
         $f.DialogResult = 'OK'; $f.Close()
@@ -617,6 +691,30 @@ function Show-Settings {
     $vv.Add_SelectedIndexChanged({ $settings.vrmCompanionVersion = if ($vv.SelectedIndex -eq 1) { '0.x' } else { '1.0' }; Save-Settings })
     $c.Controls.Add($vv)
 
+    # Blender: reduces the triangles of ranked scenes, without a window.
+    $c = New-Card $f 'Blender' 20 1160 680 148
+    $bUse = New-Object System.Windows.Forms.CheckBox; $bUse.AutoSize = $true; $bUse.Location = New-Object System.Drawing.Point(16, 44)
+    $bUse.Text = 'Optimise ranked scenes with Blender (runs by itself, in the background)'
+    $bUse.Checked = [bool]$settings.useBlender
+    $bUse.Add_CheckedChanged({ $settings.useBlender = $bUse.Checked; Save-Settings })
+    $c.Controls.Add($bUse)
+    $bBox = New-Box $c ([string]$settings.blenderPath) 16 76 540
+    $bBrowse = New-Btn $c 'Browse…' 564 74 100
+    $bBox.Add_TextChanged({ if (-not $bBox.Text -or (Test-Path $bBox.Text)) { $settings.blenderPath = $bBox.Text; Save-Settings } })
+    $bBrowse.Add_Click({ $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'blender.exe|blender.exe'; if ($d.ShowDialog() -eq 'OK') { $bBox.Text = $d.FileName } })
+    New-Text $c "Leave empty to use the Blender on this PC (5.2 or newer). Without one, a build downloads it once from blender.org." 16 114 'muted' 648 | Out-Null
+
+    # Marshmallow PB: where the person's own copy is.
+    $c = New-Card $f 'Marshmallow PB (chest physics)' 20 1320 680 116
+    $mBox = New-Box $c ([string]$settings.marshmallowPath) 16 46 432; $mBox.ReadOnly = $true
+    $mFile = New-Btn $c 'File…' 456 44 100
+    $mFolder = New-Btn $c 'Folder…' 564 44 100
+    New-Text $c 'Your own copy; nothing from it is included in Mouseembler.' 16 84 'muted' | Out-Null
+    $mBuy = New-Btn $c 'Buy it on Booth…' 456 78 208
+    $mFile.Add_Click({ if (Set-MarshmallowPath (Select-MarshmallowFile)) { $mBox.Text = $settings.marshmallowPath } })
+    $mFolder.Add_Click({ if (Set-MarshmallowPath (Select-Folder $settings.marshmallowPath)) { $mBox.Text = $settings.marshmallowPath } })
+    $mBuy.Add_Click({ Start-Process $MarshmallowUrl })
+
     $f.Add_FormClosed({ Update-MainInfo })
     [void]$f.ShowDialog()
 }
@@ -661,19 +759,27 @@ $info = New-Text $card '' 390 104 'muted' ($W - 406)
 
 # Outfits card
 # Shader card: the project's one toon shader, locked once the project is built.
-$cardS = New-Card $body 'Shader' 20 178 $W 92
-New-Text $cardS 'Every material in the project is converted to this shader. Add paid shaders (such as Poiyomi Pro) in Settings.' 16 40 'muted' ($W - 32) | Out-Null
+$cardS = New-Card $body 'Shader' 20 178 $W 154
+New-Text $cardS 'Every material in the project is converted to this shader. Poiyomi Pro is paid: you choose the folder with your own copy.' 16 40 'muted' ($W - 32) | Out-Null
 $shaderBox = New-Object System.Windows.Forms.ComboBox
-$shaderBox.DropDownStyle = 'DropDownList'; $shaderBox.Location = New-Object System.Drawing.Point(16, 58); $shaderBox.Width = 420
+$shaderBox.DropDownStyle = 'DropDownList'; $shaderBox.Location = New-Object System.Drawing.Point(16, 62); $shaderBox.Width = 420
 $cardS.Controls.Add($shaderBox)
 $lockBtn = New-Object System.Windows.Forms.Button
-$lockBtn.Location = New-Object System.Drawing.Point(444, 56); $lockBtn.Size = New-Object System.Drawing.Size(34, 27)
+$lockBtn.Location = New-Object System.Drawing.Point(444, 60); $lockBtn.Size = New-Object System.Drawing.Size(34, 27)
 $lockBtn.FlatStyle = 'Flat'; $lockBtn.FlatAppearance.BorderSize = 0; $lockBtn.Tag = 'lock'; $lockBtn.Cursor = [System.Windows.Forms.Cursors]::Hand
 $lockBtn.Font = New-Object System.Drawing.Font('Segoe UI Emoji', 11)
 $cardS.Controls.Add($lockBtn)
-$lockNote = New-Text $cardS '' 488 62 'muted' ($W - 504)
+$lockNote = New-Text $cardS '' 488 66 'muted' ($W - 504)
 $tip = New-Object System.Windows.Forms.ToolTip
-$card2 = New-Card $body 'Outfits' 20 282 $W 282
+# The look: presets the shader's authors ship with it, put on each scene's own material copies.
+New-Text $cardS 'Look' 16 98 'text' | Out-Null
+$lookBox = New-Object System.Windows.Forms.ComboBox
+$lookBox.DropDownStyle = 'DropDownList'; $lookBox.Location = New-Object System.Drawing.Point(60, 94); $lookBox.Width = 376
+$cardS.Controls.Add($lookBox)
+New-Text $cardS 'The shader''s own presets. Eyes and textures stay as they are.' 444 98 'muted' ($W - 460) | Out-Null
+$proNote = New-Text $cardS '' 16 128 'muted' ($W - 180)
+$proBtn = New-Btn $cardS 'Change folder…' ($W - 148) 122 132 27; $proBtn.Anchor = 'Top,Right'
+$card2 = New-Card $body 'Outfits' 20 344 $W 310
 New-Text $card2 'Outfit for the Excellent and Good scenes (worn all the time there; the base''s own clothes are removed), or All outfits' 16 44 'muted' | Out-Null
 $outfitBox = New-Object System.Windows.Forms.ComboBox
 $outfitBox.DropDownStyle = 'DropDownList'; $outfitBox.Location = New-Object System.Drawing.Point(16, 66); $outfitBox.Width = $W - 32; $outfitBox.Anchor = 'Top,Left,Right'
@@ -688,9 +794,28 @@ $texBox.Text = 'Limit texture sizes (main 1024, normal maps / masks 256)'; $texB
 $texBox.Location = New-Object System.Drawing.Point(480, 102); $texBox.Checked = [bool]$settings.textureLimits
 $texBox.Add_CheckedChanged({ $settings.textureLimits = $texBox.Checked; Save-Settings })
 $card2.Controls.Add($texBox)
-New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 134 'muted' | Out-Null
+$mpbBox = New-Object System.Windows.Forms.CheckBox
+$mpbBox.Text = 'Marshmallow chest physics (needs your own copy of Marshmallow PB)'; $mpbBox.AutoSize = $true
+$mpbBox.Location = New-Object System.Drawing.Point(16, 130); $mpbBox.Checked = [bool]$settings.marshmallow
+$card2.Controls.Add($mpbBox)
+$mpbNote = New-Text $card2 '' 480 132 'muted' ($W - 496)
+function Update-MarshmallowNote {
+    $p = [string]$settings.marshmallowPath
+    $mpbNote.Text = if (-not $p) { 'Asks for the file when you tick it.' } elseif (Test-Path -LiteralPath $p) { "Using $(Split-Path -Leaf $p) (change in Settings)" } else { 'File not found; pick it again in Settings.' }
+    $tip.SetToolTip($mpbNote, $p)
+}
+Update-MarshmallowNote
+$mpbBox.Add_CheckedChanged({
+    # The first tick (or one after the file moved) asks for the location, or offers to buy it.
+    if ($mpbBox.Checked -and (-not $settings.marshmallowPath -or -not (Test-Path -LiteralPath $settings.marshmallowPath))) {
+        if (-not (Show-MarshmallowPrompt)) { $mpbBox.Checked = $false; return }
+    }
+    $settings.marshmallow = $mpbBox.Checked; Save-Settings
+    Update-MarshmallowNote
+})
+New-Text $card2 'Combined outfits (optional): tick 2 or 3 outfits to put on one avatar together, switched in the menu' 16 162 'muted' | Out-Null
 $comboList = New-Object System.Windows.Forms.CheckedListBox
-$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 156); $comboList.Size = New-Object System.Drawing.Size(($W - 32), 110)
+$comboList.CheckOnClick = $true; $comboList.Location = New-Object System.Drawing.Point(16, 184); $comboList.Size = New-Object System.Drawing.Size(($W - 32), 110)
 $comboList.Anchor = 'Top,Left,Right'
 $card2.Controls.Add($comboList)
 $comboList.Add_ItemCheck({
@@ -702,8 +827,46 @@ $comboList.Add_ItemCheck({
 # No system-blue selection bar in the list: ticking is what matters.
 $comboList.Add_SelectedIndexChanged({ $comboList.BeginInvoke([Action]{ $comboList.ClearSelected() }) | Out-Null })
 
+# Extra parts card: ears, tails and other add-ons, from the avatar folder and from any other folders.
+$cardP = New-Card $body 'Extra parts' 20 576 $W 392
+New-Text $cardP 'Ears, tails, hair and other add-ons kept in other folders. Add as many folders or files as you like, then tick what this avatar should wear.' 16 42 'muted' ($W - 32) | Out-Null
+$partPaths = New-Object System.Windows.Forms.ListBox
+$partPaths.Location = New-Object System.Drawing.Point(16, 66); $partPaths.Size = New-Object System.Drawing.Size(($W - 156), 94); $partPaths.Anchor = 'Top,Left,Right'
+$partPaths.IntegralHeight = $false
+foreach ($p in @($settings.extraPartPaths)) { if ($p) { [void]$partPaths.Items.Add([string]$p) } }
+$cardP.Controls.Add($partPaths)
+$partAddDir = New-Btn $cardP 'Add folder…' ($W - 130) 66 114 28; $partAddDir.Anchor = 'Top,Right'
+$partAddFile = New-Btn $cardP 'Add files…' ($W - 130) 99 114 28; $partAddFile.Anchor = 'Top,Right'
+$partRemove = New-Btn $cardP 'Remove' ($W - 130) 132 114 28; $partRemove.Anchor = 'Top,Right'
+
+$partGrid = New-Object System.Windows.Forms.DataGridView
+$partGrid.Location = New-Object System.Drawing.Point(16, 172); $partGrid.Size = New-Object System.Drawing.Size(($W - 32), 170); $partGrid.Anchor = 'Top,Left,Right'
+$partGrid.AllowUserToAddRows = $false; $partGrid.AllowUserToDeleteRows = $false; $partGrid.AllowUserToResizeRows = $false
+$partGrid.RowHeadersVisible = $false; $partGrid.MultiSelect = $false; $partGrid.EditMode = 'EditOnEnter'
+$partGrid.AutoSizeColumnsMode = 'Fill'; $partGrid.BorderStyle = 'FixedSingle'; $partGrid.RowTemplate.Height = 26
+$partGrid.ColumnHeadersHeightSizeMode = 'DisableResizing'; $partGrid.ColumnHeadersHeight = 28
+$partGrid.ColumnHeadersBorderStyle = 'Single'
+$partSlotOf = [ordered]@{}
+foreach ($s in 'ears', 'tail', 'ears,tail', 'hair', 'horns', 'wings', '') { $partSlotOf[(Get-SlotLabel $s)] = $s }
+foreach ($col in @(@('use', 'Use', 'Check', 40), @('name', 'Package', 'Text', 270), @('where', 'Folder', 'Text', 170), @('slot', 'It is', 'Combo', 130), @('mode', 'On the avatar', 'Combo', 180))) {
+    $dc = switch ($col[2]) {
+        'Check' { New-Object System.Windows.Forms.DataGridViewCheckBoxColumn }
+        'Text' { New-Object System.Windows.Forms.DataGridViewTextBoxColumn }
+        'Combo' { New-Object System.Windows.Forms.DataGridViewComboBoxColumn }
+    }
+    $dc.Name = $col[0]; $dc.HeaderText = $col[1]; $dc.FillWeight = $col[3]; $dc.SortMode = 'NotSortable'
+    if ($col[2] -eq 'Text') { $dc.ReadOnly = $true }
+    if ($col[2] -eq 'Combo') { $dc.FlatStyle = 'Flat'; $dc.MinimumWidth = $col[3] }
+    [void]$partGrid.Columns.Add($dc)
+}
+[void]$partGrid.Columns['slot'].Items.AddRange([object[]]@($partSlotOf.Keys))
+[void]$partGrid.Columns['mode'].Items.AddRange([object[]]@($PartModes['add'], $PartModes['replace'], $PartModes['full']))
+$cardP.Controls.Add($partGrid)
+$partNote = New-Text $cardP 'Side by side: worn next to the avatar''s own, with a menu toggle. Replace: its own part is taken off.' 16 348 'muted' ($W - 32)
+$partNote2 = New-Text $cardP 'Both go in every ticked rank. Full scene only: a menu toggle in the Full scene. The imported avatar is never changed.' 16 369 'muted' ($W - 32)
+
 # Performance ranks card: which scenes to make.
-$cardR = New-Card $body 'Performance ranks' 20 576 $W 118
+$cardR = New-Card $body 'Performance ranks' 20 638 $W 118
 New-Text $cardR 'A scene is made for each ticked rank. Ranked scenes drop whatever they need to reach that rank; Full keeps everything.' 16 42 'muted' ($W - 32) | Out-Null
 $comboNote = New-Text $cardR 'Combined outfits get a scene per ticked rank too. Hidden outfits still count, so they may fall a little short.' 16 92 'muted' ($W - 32)
 $comboNote.Visible = $false
@@ -723,7 +886,7 @@ foreach ($r in 'Excellent', 'Good', 'Medium', 'Poor', 'Full') {
 }
 
 # VRM card: VRM files for apps outside VRChat. VRM has no menus, so each outfit becomes its own file.
-$cardV = New-Card $body 'VRM export' 20 706 $W 100
+$cardV = New-Card $body 'VRM export' 20 768 $W 100
 New-Text $cardV 'Make a .vrm for each outfit (and the base''s own clothes), with MToon materials, expressions and spring bones. Saved in the project''s VRM Exports folder.' 16 42 'muted' ($W - 32) | Out-Null
 $vrmBoxes = [ordered]@{}
 $vx = 16
@@ -743,13 +906,13 @@ foreach ($app in $VrmAppInfo.Keys) {
 $vrmNote = New-Text $cardV 'Author name and the companion app''s VRM version are in Settings.' ($vx + 20) 70 'muted' ($W - $vx - 36)
 
 # Build row
-$buildBtn = New-Btn $body 'Build avatar project' 20 818 220 44 'primary'
+$buildBtn = New-Btn $body 'Build avatar project' 20 880 220 44 'primary'
 $buildBtn.Font = $FontCard
-$openBtn = New-Btn $body 'Open in Unity' 250 818 160 44
+$openBtn = New-Btn $body 'Open in Unity' 250 880 160 44
 $openBtn.Enabled = $false
 
 # Progress card
-$card3 = New-Card $body 'Progress' 20 876 $W 330
+$card3 = New-Card $body 'Progress' 20 938 $W 330
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(16, 46); $progress.Size = New-Object System.Drawing.Size(($W - 32), 10); $progress.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($progress)
@@ -761,13 +924,21 @@ $logBox.Font = New-Object System.Drawing.Font('Consolas', 9)
 $logBox.Location = New-Object System.Drawing.Point(16, 112); $logBox.Size = New-Object System.Drawing.Size(($W - 32), 200); $logBox.Anchor = 'Top,Left,Right'
 $card3.Controls.Add($logBox)
 
+# Stacks the sections in this order, so adding or resizing one never needs the others moved by hand.
+$stackY = 16
+foreach ($row in @($card, $cardS, $card2, $cardP, $cardR, $cardV, @($buildBtn, $openBtn), $card3)) {
+    foreach ($c in @($row)) { $c.Top = $stackY }
+    $stackY += @($row)[0].Height + 12
+}
+
 # Cards follow the window width.
 $body.Add_Resize({
     $w = [Math]::Max(700, $body.ClientSize.Width - 40)
-    foreach ($c in @($card, $cardS, $card2, $cardR, $cardV, $card3)) { $c.Width = $w }
+    foreach ($c in @($card, $cardS, $card2, $cardP, $cardR, $cardV, $card3)) { $c.Width = $w }
 })
 
 function Update-MainInfo {
+    Update-MarshmallowNote
     if (Get-Command Update-ShaderList -ErrorAction SilentlyContinue) { Update-ShaderList; Update-ShaderLock }
     $u = try { Find-Unity $settings.unityPath } catch { $null }
     $info.Text = "Projects go in $($settings.projectsFolder)  ·  " + $(if ($u) { "Unity $(Get-UnityExeVersion $u)" } else { 'Unity not found (Settings)' }) +
@@ -782,6 +953,106 @@ function Update-OutfitList {
     foreach ($o in (Get-OutfitCandidates $assetsBox.Text)) { [void]$outfitBox.Items.Add($o); [void]$comboList.Items.Add($o) }
     $outfitBox.SelectedIndex = 0
 }
+# ---------------------------------------------------------------- extra parts list
+
+$script:partItems = @()
+$script:partsLoading = $false
+$script:partChoices = @(Get-PartChoices)
+# Files added one by one are meant for this avatar, so they start ticked; a folder can hold a whole collection.
+$script:partsJustAdded = @()
+function Update-PartList {
+    $script:partsLoading = $true
+    try {
+        [void]$partGrid.EndEdit()
+        $partGrid.Rows.Clear()
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+        $script:partItems = @(Get-PartCandidates $assetsBox.Text @($partPaths.Items | ForEach-Object { [string]$_ }))
+        foreach ($i in $script:partItems) {
+            $saved = $script:partChoices | Where-Object { $_.avatar -eq $assetsBox.Text -and $_.path -eq $i.Path } | Select-Object -First 1
+            # In the avatar folder ears and tails were always added to the Full scene; that stays until changed.
+            $use = if ($saved) { [bool]$saved.use } else { -not $i.Extra -and $i.Slots -ne 'hair' -or $script:partsJustAdded -contains $i.Path }
+            $slots = if ($saved) { [string]$saved.slots } else { $i.Slots }
+            $mode = if ($saved -and $PartModes.Contains([string]$saved.mode)) { [string]$saved.mode } elseif ($i.Slots -eq 'hair') { 'replace' } elseif ($i.Extra) { 'add' } else { 'full' }
+            $label = Get-SlotLabel $slots
+            if (-not $partSlotOf.Contains($label)) { $partSlotOf[$label] = $slots; [void]$partGrid.Columns['slot'].Items.Add($label) }
+            $n = $partGrid.Rows.Add($use, $i.Name, $i.Where, $label, $PartModes[$mode])
+            $partGrid.Rows[$n].Tag = $i
+            foreach ($cell in 'name', 'where') { $partGrid.Rows[$n].Cells[$cell].ToolTipText = $i.Path }
+        }
+    } finally { $script:partsLoading = $false; [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default }
+}
+function Get-PartRow($row) {
+    $mode = @($PartModes.Keys | Where-Object { $PartModes[$_] -eq [string]$row.Cells['mode'].Value })[0]
+    [pscustomobject]@{ avatar = $assetsBox.Text; path = $row.Tag.Path; use = [bool]$row.Cells['use'].Value; slots = $partSlotOf[[string]$row.Cells['slot'].Value]; mode = $mode }
+}
+$partGrid.Add_CurrentCellDirtyStateChanged({ if ($partGrid.IsCurrentCellDirty) { [void]$partGrid.CommitEdit([System.Windows.Forms.DataGridViewDataErrorContexts]::Commit) } })
+$partGrid.Add_DataError({ param($s, $e) $e.ThrowException = $false })
+$partGrid.Add_CellValueChanged({
+    param($s, $e)
+    if ($script:partsLoading -or $e.RowIndex -lt 0) { return }
+    $row = $partGrid.Rows[$e.RowIndex]
+    $script:partsLoading = $true
+    try {
+        # Only a known body part has something to replace.
+        $slot = [string]$row.Cells['slot'].Value; $mode = [string]$row.Cells['mode'].Value
+        if ($mode -eq $PartModes['replace'] -and -not $partSlotOf[$slot]) {
+            $row.Cells['mode'].Value = $PartModes['add']
+            [void]$partGrid.RefreshEdit()   # the open drop-down keeps the refused choice otherwise
+        }
+    } finally { $script:partsLoading = $false }
+    $choice = Get-PartRow $row
+    $script:partChoices = @($script:partChoices | Where-Object { $_.avatar -ne $choice.avatar -or $_.path -ne $choice.path }) + $choice
+    Save-PartChoices $script:partChoices
+})
+# The tick boxes match the rest of the window (purple with a yellow tick).
+$partGrid.Add_CellPainting({
+    param($s, $e)
+    if ($e.RowIndex -lt 0 -or $e.ColumnIndex -ne 0) { return }
+    $e.PaintBackground($e.CellBounds, $false)
+    $p = Get-Palette; $g = $e.Graphics
+    $x = $e.CellBounds.X + [int](($e.CellBounds.Width - 14) / 2); $y = $e.CellBounds.Y + [int](($e.CellBounds.Height - 14) / 2)
+    $on = [bool]$e.FormattedValue
+    $fill = New-Object System.Drawing.SolidBrush $(if ($on) { $p.Accent } else { $p.Field })
+    $pen = New-Object System.Drawing.Pen $(if ($on) { $p.Highlight } else { $p.Lavender }), 1.5
+    $g.FillRectangle($fill, $x, $y, 14, 14); $g.DrawRectangle($pen, $x, $y, 14, 14)
+    if ($on) {
+        $tick = New-Object System.Drawing.Pen $p.Highlight, 2
+        $g.DrawLines($tick, [System.Drawing.Point[]]@((New-Object System.Drawing.Point(($x + 3), ($y + 7))), (New-Object System.Drawing.Point(($x + 6), ($y + 10))), (New-Object System.Drawing.Point(($x + 11), ($y + 4)))))
+        $tick.Dispose()
+    }
+    $fill.Dispose(); $pen.Dispose()
+    $e.Handled = $true
+})
+function Add-PartPath([string[]]$paths) {
+    foreach ($p in $paths) { if ($p -and -not $partPaths.Items.Contains($p)) { [void]$partPaths.Items.Add($p) } }
+    $settings.extraPartPaths = @($partPaths.Items | ForEach-Object { [string]$_ }); Save-Settings
+    Update-PartList
+    if ($paths.Count -and $script:marshmallowSkipped) { Show-Message 'Marshmallow is chest physics, not a part to wear, so it is not in this list. Use the Marshmallow tick box in the Outfits section instead.' | Out-Null }
+}
+$partAddDir.Add_Click({ $r = Select-Folder ''; if ($r) { Add-PartPath @($r) } })
+$partAddFile.Add_Click({
+    $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true
+    $d.Filter = 'Avatar parts (*.unitypackage;*.zip)|*.unitypackage;*.zip'
+    if ($d.ShowDialog() -eq 'OK') { $script:partsJustAdded += @($d.FileNames); Add-PartPath @($d.FileNames) }
+})
+$partRemove.Add_Click({
+    if ($partPaths.SelectedIndex -lt 0) { Show-Message 'Select the folder or file to remove in the list first.' | Out-Null; return }
+    $partPaths.Items.RemoveAt($partPaths.SelectedIndex); Add-PartPath @()
+})
+# The ticked parts, and the ones in the avatar folder that were unticked (those would be added otherwise).
+function Save-PartsForBuild {
+    [void]$partGrid.EndEdit()
+    $parts = @(foreach ($row in $partGrid.Rows) {
+        $c = Get-PartRow $row
+        if ($c.use) { [ordered]@{ path = $c.path; slots = $c.slots; mode = $c.mode } }
+        elseif (-not $row.Tag.Extra) { [ordered]@{ path = $c.path; slots = $c.slots; mode = 'skip' } }
+    })
+    if (-not $parts.Count) { return '' }
+    $file = Join-Path $env:TEMP ("Mouseembler-parts-{0:yyyyMMdd-HHmmss}.json" -f (Get-Date))
+    (@{ parts = $parts } | ConvertTo-Json -Depth 4) | Set-Content $file -Encoding utf8
+    return $file
+}
+
 # ---------------------------------------------------------------- shader picker and lock
 
 $script:shaderChoices = @()
@@ -789,10 +1060,10 @@ $script:shaderUnlocked = $false
 $script:replaceShader = $false
 function Update-ShaderList {
     $keep = Get-SelectedShader
-    $script:shaderChoices = @($FreeShaders.Keys) + @($settings.shaderPaths | Where-Object { $_ -and $_ -match '\.unitypackage$' })
+    $script:shaderChoices = @($FreeShaders.Keys) + $PoiyomiPro + @($settings.shaderPaths | Where-Object { $_ -and $_ -match '\.unitypackage$' })
     $shaderBox.Items.Clear()
     foreach ($c in $script:shaderChoices) {
-        [void]$shaderBox.Items.Add($(if ($FreeShaders.Contains($c)) { $FreeShaders[$c].Label } else { "$(Get-ShaderLabel $c)  (from Settings)" }))
+        [void]$shaderBox.Items.Add($(if ($FreeShaders.Contains($c) -or $c -eq $PoiyomiPro) { Get-ShaderLabel $c } else { "$(Get-ShaderLabel $c)  (from Settings)" }))
     }
     Set-SelectedShader $(if ($keep) { $keep } elseif ($settings.defaultShader) { $settings.defaultShader } else { 'poiyomi-toon' })
 }
@@ -804,7 +1075,28 @@ function Set-SelectedShader([string]$choice) {
         $script:shaderChoices += $choice; [void]$shaderBox.Items.Add("$(Get-ShaderLabel $choice)  (no longer in Settings)"); $i = $script:shaderChoices.Count - 1
     }
     $shaderBox.SelectedIndex = [Math]::Max(0, $i)
+    $script:lastShader = Get-SelectedShader
+    Update-LookList
 }
+# The looks for the picked shader, and the Poiyomi Pro folder when that is the shader.
+$script:lookKeys = @()
+function Update-LookList {
+    $choice = Get-SelectedShader
+    $family = Get-ShaderFamily $choice
+    $looks = if ($family) { $ShaderPresets[$family] } else { [ordered]@{ original = 'As the creators made it' } }
+    $script:lookKeys = @($looks.Keys)
+    $lookBox.Items.Clear()
+    foreach ($k in $script:lookKeys) { [void]$lookBox.Items.Add($looks[$k]) }
+    # An existing project keeps the look it was last built with.
+    $proj = Get-ProjectShader (Get-CurrentProjectDir)
+    $want = if ($proj -and $proj.preset -and $proj.choice -eq $choice) { [string]$proj.preset } elseif ($family) { [string]$settings.shaderPresets[$family] } else { 'original' }
+    $lookBox.SelectedIndex = [Math]::Max(0, [array]::IndexOf($script:lookKeys, $want))
+    $lookBox.Enabled = $script:lookKeys.Count -gt 1
+    $pro = $choice -eq $PoiyomiPro
+    $proNote.Visible = $pro; $proBtn.Visible = $pro
+    $proNote.Text = "Poiyomi Pro folder: $(if ($settings.poiyomiProFolder) { $settings.poiyomiProFolder } else { 'not chosen yet' })"
+}
+function Get-SelectedLook { if ($lookBox.SelectedIndex -ge 0) { $script:lookKeys[$lookBox.SelectedIndex] } else { 'original' } }
 function Get-CurrentProjectDir { Join-Path $settings.projectsFolder $(if ($nameBox.Text) { $nameBox.Text } else { 'x' }) }
 # Locked (red) when the project already exists with a shader; unlocked (green) for new projects or after unlocking.
 function Update-ShaderLock {
@@ -817,6 +1109,7 @@ function Update-ShaderLock {
         $tip.SetToolTip($lockBtn, 'Locked. Click to change the shader of this project.')
     } else {
         $shaderBox.Enabled = $true
+        Update-LookList
         $lockBtn.Text = [string][char]::ConvertFromUtf32(0x1F513); $lockBtn.BackColor = [System.Drawing.Color]::FromArgb(40, 160, 80)
         $lockNote.Text = if ($proj) { "Unlocked. " + $(if ($script:replaceShader) { "The old shader ($($proj.label)) will be removed and every material converted." } else { "The old shader ($($proj.label)) stays as well." }) } else { 'New project: pick any shader. It locks after the first build.' }
         $tip.SetToolTip($lockBtn, $(if ($proj) { 'Unlocked. Click to lock it again.' } else { 'Unlocked for a new project.' }))
@@ -837,6 +1130,20 @@ $lockBtn.Add_Click({
     $script:shaderUnlocked = $true
     Update-ShaderLock
 })
+# Only when the person picks: Poiyomi Pro asks for its folder, and cancelling goes back to the shader before it.
+$shaderBox.Add_SelectionChangeCommitted({
+    if ((Get-SelectedShader) -eq $PoiyomiPro -and -not (Find-PoiyomiPro $settings.poiyomiProFolder) -and -not (Select-PoiyomiProFolder)) {
+        Set-SelectedShader $(if ($script:lastShader -and $script:lastShader -ne $PoiyomiPro) { $script:lastShader } else { 'poiyomi-toon' })
+        return
+    }
+    $script:lastShader = Get-SelectedShader
+    Update-LookList
+})
+$proBtn.Add_Click({ if (Select-PoiyomiProFolder) { Update-LookList } })
+$lookBox.Add_SelectionChangeCommitted({
+    $family = Get-ShaderFamily (Get-SelectedShader)
+    if ($family) { $settings.shaderPresets[$family] = Get-SelectedLook; Save-Settings }
+})
 $shaderBox.Add_SelectedIndexChanged({
     if ($shaderBox.Enabled -and -not (Get-ProjectShader (Get-CurrentProjectDir))) { $settings.defaultShader = Get-SelectedShader; Save-Settings }
 })
@@ -844,10 +1151,11 @@ $nameBox.Add_TextChanged({ $script:shaderUnlocked = $false; $script:replaceShade
 
 $assetsBox.Add_TextChanged({
     if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
-    if ($assetsBox.Text -and (Test-Path $assetsBox.Text)) { $settings.assetsFolder = $assetsBox.Text; Save-Settings; Update-OutfitList }
+    if ($assetsBox.Text -and (Test-Path $assetsBox.Text)) { $settings.assetsFolder = $assetsBox.Text; Save-Settings; Update-OutfitList; Update-PartList }
 })
 if ($assetsBox.Text) { $nameBox.Text = (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
 Update-OutfitList
+Update-PartList
 Update-ShaderList
 Update-ShaderLock
 Update-MainInfo
@@ -978,6 +1286,17 @@ $buildBtn.Add_Click({
     # VRM only: the Full scene is still made, as the VRChat version of the same avatar.
     if ($ranks.Count -eq 0) { $ranks = @('Full') }
 
+    if ((Get-SelectedShader) -eq $PoiyomiPro -and -not (Find-PoiyomiPro $settings.poiyomiProFolder)) {
+        if (-not (Select-PoiyomiProFolder)) { return }
+        $proNote.Text = "Poiyomi Pro folder: $($settings.poiyomiProFolder)"
+    }
+    if ($mpbBox.Checked) {
+        # Checked before the long build starts, in case the file was moved or deleted since.
+        $mp = Get-MarshmallowPackages $settings.marshmallowPath
+        if ($mp.Error -and -not (Show-MarshmallowPrompt)) { return }
+        Update-MarshmallowNote
+    }
+
     $name = if ($nameBox.Text) { $nameBox.Text } else { (Split-Path -Leaf $assetsBox.Text.TrimEnd('\')) -replace '[^\w\-]', '' }
     $script:lastProject = Join-Path $settings.projectsFolder $name
     $script:logFile = Join-Path $env:TEMP ("Mouseembler-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
@@ -990,13 +1309,17 @@ $buildBtn.Add_Click({
     $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$ScriptPath`"", '-Run',
         '-Assets', "`"$($assetsBox.Text)`"", '-ProjectsFolder', "`"$($settings.projectsFolder)`"", '-ProjectName', "`"$name`"", '-UnityPath', "`"$u`"")
     $argsList += '-Shader'; $argsList += "`"$(Get-SelectedShader)`""
+    $argsList += '-ShaderPreset'; $argsList += (Get-SelectedLook)
     if ($script:replaceShader) { $argsList += '-ReplaceShader' }
     if ($outfitBox.SelectedItem -eq $allOutfitsLabel) { $argsList += '-AllOutfits' }
     elseif ($outfitBox.SelectedItem -and $outfitBox.SelectedItem -ne $firstOutfitLabel) { $argsList += '-RankOutfit'; $argsList += "`"$($outfitBox.SelectedItem)`"" }
     if ($faceBox.Checked) { $argsList += '-FaceTracking' }
     if (-not $texBox.Checked) { $argsList += '-NoTextureLimits' }
+    if ($mpbBox.Checked) { $argsList += '-Marshmallow'; $argsList += "`"$($settings.marshmallowPath.TrimEnd('\'))`"" }
     $argsList += '-Ranks'; $argsList += ($ranks -join ',')
     if ($vrmApps.Count) { $argsList += '-Vrm'; $argsList += ($vrmApps -join ',') }
+    $partsForBuild = Save-PartsForBuild
+    if ($partsForBuild) { $argsList += '-Parts'; $argsList += "`"$partsForBuild`"" }
     if ($comboList.CheckedItems.Count -ge 2) {
         $argsList += '-ComboOutfits'; $argsList += "`"$(@($comboList.CheckedItems) -join '|')`""
     }

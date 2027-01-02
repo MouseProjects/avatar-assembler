@@ -36,6 +36,8 @@ namespace Miffin.AvatarAssembler
             public string comboRank = "Good";
             /// <summary>The project's one toon shader: "poiyomi" or "liltoon" ("" = keep the old behaviour).</summary>
             public string shaderFamily = "";
+            /// <summary>The look to put on each scene's material copies (a key of ShaderPresets; "" or "original" = none).</summary>
+            public string shaderPreset = "";
             /// <summary>A shader family to delete from the project before importing (when the shader is switched).</summary>
             public string removeShaderFamily = "";
             /// <summary>Main textures at most 1024, normal maps, masks and other textures at most 256.</summary>
@@ -51,6 +53,26 @@ namespace Miffin.AvatarAssembler
             public string vrmCompanionVersion = "1.0";
             /// <summary>Author name written into the VRM files.</summary>
             public string vrmAuthor = "";
+            /// <summary>
+            /// The person's own Marshmallow PB packages (chest physics), main package first, then the avatar
+            /// preset packs. Empty = the tick box is off, and the avatar keeps its own chest PhysBones.
+            /// </summary>
+            public List<string> marshmallowPackages = new List<string>();
+            /// <summary>blender.exe that reduces the ranked scenes' triangles. Empty = Meshia does it in Unity.</summary>
+            public string blenderPath = "";
+            /// <summary>Ears, tails and other add-ons picked in Mouseembler, from the avatar folder or any other folder.</summary>
+            public List<ExtraPart> extraParts = new List<ExtraPart>();
+        }
+
+        [Serializable]
+        public class ExtraPart
+        {
+            /// <summary>Full path of the package. It may be in any folder.</summary>
+            public string path;
+            /// <summary>"ears", "tail", "ears,tail", "hair", "horns", "wings", or "" for any other accessory.</summary>
+            public string slots = "";
+            /// <summary>"add" (side by side), "replace", "full" (Full scene toggle) or "skip".</summary>
+            public string mode = "add";
         }
 
         [Serializable]
@@ -65,6 +87,8 @@ namespace Miffin.AvatarAssembler
         public class Plan
         {
             public List<PlannedAvatar> avatars = new List<PlannedAvatar>();
+            /// <summary>Extra parts that go on no avatar, each with the reason, for the report.</summary>
+            public List<string> leftOut = new List<string>();
         }
 
         private static string Dir => Path.Combine(Directory.GetParent(Application.dataPath).FullName, "AvatarAssembler");
@@ -80,7 +104,22 @@ namespace Miffin.AvatarAssembler
         /// Run without -quit: the packages are imported one after another as the editor ticks, surviving the
         /// script reloads they cause, and Unity exits by itself when the last one is in.
         /// </summary>
-        public static void ImportStage()
+        public static void ImportStage() => ImportStage(false);
+
+        /// <summary>
+        /// The import stage for Unity's command line tool, which closes Unity as soon as the called method returns.
+        /// Plans, then imports inside the call. A package with scripts ends the run, because scripts load only when
+        /// Unity starts again; ImportStageNextRun then carries on. Done when import-queue.json is gone.
+        /// </summary>
+        public static void ImportStageInRuns() => ImportStage(true);
+
+        public static void ImportStageNextRun()
+        {
+            try { ImportQueue.ImportInCall(); }
+            catch (Exception e) { Debug.LogException(e); Fail(e.Message); }
+        }
+
+        private static void ImportStage(bool inRuns)
         {
             try
             {
@@ -91,6 +130,8 @@ namespace Miffin.AvatarAssembler
                 Log($"Found {index.items.Count} packages in {config.assetsFolder}");
 
                 var queue = new ImportQueue();
+                var plan = new Plan();
+                var picked = RegisterExtraParts(config, index, plan.leftOut);
 
                 if (!string.IsNullOrEmpty(config.removeShaderFamily))
                 {
@@ -107,7 +148,6 @@ namespace Miffin.AvatarAssembler
                 var families = new HashSet<string>(userShaders.Select(ShaderFamily).Where(f => f != null));
 
                 var items = Deduplicate(index.items);
-                var plan = new Plan();
                 var byBase = items.Where(i => i.kind == AssetKind.Base)
                     .GroupBy(b => b.bases.FirstOrDefault() ?? b.DisplayName, StringComparer.OrdinalIgnoreCase)
                     .Select(g => g.OrderByDescending(VersionOf).ThenByDescending(i => i.lastWriteUtcTicks).First())
@@ -133,42 +173,140 @@ namespace Miffin.AvatarAssembler
                     if (family != null) families.Add(family);
                 }
 
+                var mainAvatars = PartAssignment.Main(byBase);
+                var withoutPrefab = new HashSet<LibraryItem>();
                 foreach (var b in byBase)
                 {
-                    var id = b.bases.FirstOrDefault() ?? b.DisplayName;
+                    var id = PartAssignment.IdOf(b);
                     var planned = new PlannedAvatar { baseId = id, baseItem = b.relativePath };
                     Log($"Base {id}: {b.relativePath}");
                     PackageImporter.Prepare(b, InnerFor(b, id), out var basePkgs);
                     foreach (var p in basePkgs) queue.Add(p, "base " + b.fileName);
 
-                    // Hair swaps are left out for now: they need the base's own hair hidden.
-                    foreach (var part in items.Where(i => i.kind == AssetKind.Outfit || i.kind == AssetKind.Accessory))
+                    var parts = new List<(LibraryItem item, List<string> packages)>();
+                    var noPrefab = new List<LibraryItem>();
+                    // Hair packages come in only when picked under Extra parts, where they can replace the base's own.
+                    foreach (var part in items.Where(i => (i.kind == AssetKind.Outfit || i.kind == AssetKind.Accessory) && i.partMode != PartMode.Skip))
                     {
-                        var forThis = part.bases.Count == 0
-                            ? byBase.Count == 1
-                            : part.bases.Contains(id, StringComparer.OrdinalIgnoreCase);
-                        if (!forThis) continue;
+                        if (!PartAssignment.GoesOn(part, id, mainAvatars, picked.Contains(part))) continue;
                         var prefabs = PackageImporter.Prepare(part, InnerFor(part, id), out var partPkgs);
-                        if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); continue; }
-                        Log($"  {part.kind}: {part.relativePath}");
-                        foreach (var p in partPkgs) queue.Add(p, part.kind.ToString().ToLowerInvariant() + " " + part.fileName);
+                        if (prefabs.Count == 0) { Log($"  skipped {part.relativePath}: no prefab inside"); noPrefab.Add(part); withoutPrefab.Add(part); continue; }
+                        parts.Add((part, partPkgs));
                         planned.parts.Add(part.relativePath);
                     }
+
+                    var materials = new MaterialPackages(id, items, noPrefab, basePkgs, config.shaderFamily, Log);
+                    foreach (var (part, partPkgs) in parts)
+                    {
+                        Log($"  {part.kind}: {part.relativePath}");
+                        // Before the part itself, so its models find their materials when they are imported.
+                        foreach (var p in materials.For(part, partPkgs)) queue.Add(p, "materials " + Path.GetFileName(p) + " for " + part.fileName);
+                        foreach (var p in partPkgs) queue.Add(p, part.kind.ToString().ToLowerInvariant() + " " + part.fileName);
+                    }
                     plan.avatars.Add(planned);
+                }
+
+                foreach (var part in picked.Where(p => items.Contains(p) && !plan.avatars.Any(a => a.parts.Contains(p.relativePath))))
+                    plan.leftOut.Add($"{part.fileName}: " + (withoutPrefab.Contains(part) ? "no prefab or model found inside"
+                        : $"made for {string.Join(", ", part.bases)}, and this build has {string.Join(", ", mainAvatars)}"));
+                foreach (var l in plan.leftOut) Log("WARNING: extra part left out: " + l);
+
+                if (config.marshmallowPackages != null && config.marshmallowPackages.Count > 0)
+                {
+                    PrepareMarshmallow(config.marshmallowPackages);
+                    foreach (var pkg in config.marshmallowPackages) queue.Add(pkg, "Marshmallow PB " + Path.GetFileName(pkg));
                 }
 
                 File.WriteAllText(PlanPath, JsonUtility.ToJson(plan, true));
                 Log($"Planned {plan.avatars.Count} avatar(s), {plan.avatars.Sum(a => a.parts.Count)} part(s); importing {queue.packages.Count} package(s).");
                 var skipped = queue.DropAlreadyImported();
                 if (skipped > 0) Log($"{skipped} package(s) were already imported into this project earlier; skipping them.");
+                queue.inRuns = inRuns;
                 queue.Save();
-                ImportQueue.Resume();
+                if (inRuns) ImportQueue.ImportInCall();
+                else ImportQueue.Resume();
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
                 Fail(e.Message);
             }
+        }
+
+        /// <summary>
+        /// Puts the picked add-ons in the index with the person's choice on each. The index is saved with the choices, so the generate stage reads them from there.
+        /// </summary>
+        /// <returns>The picked parts that are to be used (not the skipped ones).</returns>
+        private static HashSet<LibraryItem> RegisterExtraParts(Config config, LibraryIndex index, List<string> leftOut)
+        {
+            var picked = new HashSet<LibraryItem>();
+            foreach (var i in index.items) { i.partMode = PartMode.FullOnly; i.partSlots = PartSlot.None; }
+            // Parts from other folders that are no longer picked.
+            index.items.RemoveAll(i => !string.IsNullOrEmpty(i.absolutePath));
+            foreach (var extra in config.extraParts ?? new List<ExtraPart>())
+            {
+                var item = LibraryScanner.AddExternal(index, extra.path);
+                if (item == null) { leftOut.Add(extra.path + ": file not found"); continue; }
+                item.partSlots = PartSlots.Parse(extra.slots);
+                switch ((extra.mode ?? "").ToLowerInvariant())
+                {
+                    case "skip": item.partMode = PartMode.Skip; continue;
+                    case "replace": item.partMode = item.partSlots == PartSlot.None ? PartMode.SideBySide : PartMode.Replace; break;
+                    case "full": item.partMode = PartMode.FullOnly; break;
+                    default: item.partMode = PartMode.SideBySide; break;
+                }
+                item.kind = AssetKind.Accessory;
+                picked.Add(item);
+                Log($"Extra part: {item.fileName} ({PartSlots.Label(item.partSlots)}, " +
+                    (item.partMode == PartMode.Replace ? "replaces the avatar's own)" : item.partMode == PartMode.FullOnly ? "Full scene only)" : "side by side)"));
+            }
+            RegisterMaterialNeighbours(index);
+            LibraryIndex.Replace(index);
+            return picked;
+        }
+
+        /// <summary>
+        /// The other packages in the folder of a part picked from outside the avatar folder may hold its materials. They
+        /// are listed as textures, so they are never worn and are imported only when the part points to something in them.
+        /// </summary>
+        private static void RegisterMaterialNeighbours(LibraryIndex index)
+        {
+            var picked = index.items.Where(i => !string.IsNullOrEmpty(i.absolutePath) && i.partMode != PartMode.Skip).ToList();
+            var folders = picked.Select(i => Path.GetDirectoryName(i.absolutePath)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var folder in folders)
+            {
+                string[] files;
+                try { files = Directory.GetFiles(folder); }
+                catch (Exception e) { Log($"Could not look for materials in {folder}: {e.Message}"); continue; }
+                foreach (var file in files)
+                {
+                    var ext = Path.GetExtension(file).ToLowerInvariant();
+                    if (ext != ".unitypackage" && ext != ".zip") continue;
+                    var item = LibraryScanner.AddExternal(index, file);
+                    if (item == null || string.IsNullOrEmpty(item.absolutePath) || picked.Contains(item)) continue;
+                    item.kind = AssetKind.Texture;
+                    item.partMode = PartMode.FullOnly;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Its author asks to remove the old folder before importing another version. The old one is moved out of
+        /// Assets rather than deleted, because physics presets saved by hand live inside it.
+        /// </summary>
+        private static void PrepareMarshmallow(List<string> packages)
+        {
+            var installed = Directory.Exists(Path.Combine(Application.dataPath, "marshmallow_PB"));
+            if (installed && ImportQueue.WasImported(packages[0])) return;
+            var names = new HashSet<string>(packages.Select(Path.GetFileName), StringComparer.OrdinalIgnoreCase);
+            ImportQueue.ForgetImported(names.Contains);
+            if (!installed) return;
+            var backup = Path.Combine(Dir, "marshmallow_PB_old_" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            Directory.CreateDirectory(Dir);
+            FileUtil.MoveFileOrDirectory("Assets/marshmallow_PB", backup);
+            FileUtil.DeleteFileOrDirectory("Assets/marshmallow_PB.meta");
+            AssetDatabase.Refresh();
+            Log($"Marshmallow PB: another version is being imported; the old folder was moved to {backup}.");
         }
 
         [Serializable]
@@ -181,6 +319,10 @@ namespace Miffin.AvatarAssembler
             /// <summary>Failed tries of the current package; a network drive sometimes refuses a file copy once.</summary>
             public int retries;
             private const int MaxRetries = 2;
+            /// <summary>Imported by ImportInCall, so nothing may carry on by itself after a script reload.</summary>
+            public bool inRuns;
+            /// <summary>The last package brought scripts that were not loaded yet when its other files came in.</summary>
+            public bool scriptsCameIn;
 
             private static string QueuePath => Path.Combine(Dir, "import-queue.json");
             private static bool _hooked;
@@ -213,6 +355,8 @@ namespace Miffin.AvatarAssembler
                 }
                 return dropped;
             }
+
+            public static bool WasImported(string path) => LoadImported().keys.Contains(Key(path));
 
             /// <summary>Forgets imported packages whose file name matches, so they are imported again if picked later.</summary>
             public static void ForgetImported(Func<string, bool> match)
@@ -294,7 +438,79 @@ namespace Miffin.AvatarAssembler
             [InitializeOnLoadMethod]
             private static void AfterReload()
             {
-                if (Application.isBatchMode && File.Exists(QueuePath)) EditorApplication.delayCall += Resume;
+                if (Application.isBatchMode && File.Exists(QueuePath) && Load()?.inRuns != true) EditorApplication.delayCall += Resume;
+            }
+
+            /// <summary>Imports packages until the queue is empty or one with scripts came in, all before returning.</summary>
+            public static void ImportInCall()
+            {
+                // AssetDatabase.ImportPackage only queues the package for a later editor update, which never comes here.
+                var import = typeof(AssetDatabase).GetMethod("ImportPackageImmediately",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                if (import == null) { Fail("This Unity version cannot import packages within one call."); return; }
+                var q = Load();
+                if (q == null) { Log("Import stage done."); return; }
+                if (q.scriptsCameIn)
+                {
+                    ReimportAfterScripts(q.packages[q.next - 1]);
+                    q.scriptsCameIn = false;
+                    q.Save();
+                }
+                while (q.next < q.packages.Count)
+                {
+                    var package = q.packages[q.next];
+                    Log($"Importing {q.next + 1}/{q.packages.Count}: {q.labels[q.next]}");
+                    bool ok;
+                    try { ok = (bool)import.Invoke(null, new object[] { package }); }
+                    catch (System.Reflection.TargetInvocationException e) { Debug.LogException(e.InnerException); ok = false; }
+                    // Unity also reports success for a package it could not make sense of and took nothing from.
+                    var assets = ok ? UnityPackageReader.ReadAssets(package) : new List<UnityPackageReader.Entry>();
+                    if (ok && assets.Count > 0 && !assets.Any(a => File.Exists(AssetDatabase.GUIDToAssetPath(a.guid))))
+                    {
+                        Log($"Nothing from {q.labels[q.next]} arrived in the project.");
+                        ok = false;
+                    }
+                    if (!ok && q.retries < MaxRetries)
+                    {
+                        q.retries++;
+                        Log($"Trying {q.labels[q.next]} again ({q.retries} of {MaxRetries}).");
+                        continue;
+                    }
+                    if (ok) MarkImported(package);
+                    else Log($"Import failed: {q.labels[q.next]}");
+                    q.retries = 0;
+                    q.next++;
+                    q.scriptsCameIn = ok && assets.Any(a => IsScript(a.assetPath));
+                    q.Save();
+                    if (!q.scriptsCameIn) continue;
+                    AssetDatabase.SaveAssets();
+                    Log("This package has scripts; Unity starts again to load them.");
+                    return;
+                }
+                File.Delete(QueuePath);
+                AssetDatabase.SaveAssets();
+                Log("Import stage done.");
+            }
+
+            private static bool IsScript(string path) =>
+                new[] { ".cs", ".dll", ".asmdef", ".asmref" }.Contains(Path.GetExtension(path).ToLowerInvariant());
+
+            /// <summary>Prefabs and assets read before their own scripts were loaded are read again.</summary>
+            private static void ReimportAfterScripts(string package)
+            {
+                var types = new[] { ".prefab", ".asset", ".controller", ".overridecontroller", ".unity", ".mat" };
+                AssetDatabase.StartAssetEditing();
+                try
+                {
+                    foreach (var a in UnityPackageReader.ReadAssets(package))
+                    {
+                        if (!types.Contains(Path.GetExtension(a.assetPath).ToLowerInvariant())) continue;
+                        // By GUID: an asset that was already in the project under another path keeps that path.
+                        var path = AssetDatabase.GUIDToAssetPath(a.guid);
+                        if (!string.IsNullOrEmpty(path) && File.Exists(path)) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                    }
+                }
+                finally { AssetDatabase.StopAssetEditing(); }
             }
         }
 
@@ -307,7 +523,10 @@ namespace Miffin.AvatarAssembler
                 var config = LoadConfig();
                 LibraryIndex.UseProjectLocalIndex();
                 AssemblerSettings.instance.faceTracking = config.faceTracking;
+                AssemblerSettings.instance.marshmallow = config.marshmallowPackages != null && config.marshmallowPackages.Count > 0;
                 AssemblerSettings.instance.projectShader = config.shaderFamily ?? "";
+                AssemblerSettings.instance.shaderPreset = config.shaderPreset ?? "";
+                BlenderOptimizer.BlenderPath = config.blenderPath ?? "";
                 SetupVrchatLayers();
                 if (!string.IsNullOrEmpty(config.shaderFamily))
                 {
@@ -320,9 +539,11 @@ namespace Miffin.AvatarAssembler
                 if (target == null) { Fail("The VRChat Avatars SDK is missing from the project."); return; }
 
                 var report = new StringBuilder();
+                var problems = new List<string>();
                 string openScene = null;
                 var openSceneIsRank = false;
                 var scenes = 0;
+                foreach (var l in plan.leftOut) report.AppendLine("WARNING: extra part left out: " + l + ".");
                 MoveAddOnsToAvatars(plan, report);
                 foreach (var planned in plan.avatars)
                 {
@@ -378,8 +599,8 @@ namespace Miffin.AvatarAssembler
                         if (variantFolder != null) TargetSceneUtility.EnsureFolder(variantFolder);
                         if (comboParts != null)
                         {
-                            // The first chosen outfit is the default; the others are menu toggles. No accessories.
-                            foreach (var p in recipe.data.parts) p.enabled = comboParts.Contains(p);
+                            // The first chosen outfit is the default; the others are menu toggles. Accessories only when picked as extra parts.
+                            foreach (var p in recipe.data.parts) p.enabled = comboParts.Contains(p) || p.InEveryScene;
                             var ordered = comboParts.Concat(recipe.data.parts.Where(p => !comboParts.Contains(p))).ToList();
                             recipe.data.parts.Clear();
                             recipe.data.parts.AddRange(ordered);
@@ -389,17 +610,17 @@ namespace Miffin.AvatarAssembler
                         {
                             // One outfit's own scene: only that outfit, plus accessories when the rank is unlimited.
                             foreach (var p in recipe.data.parts)
-                                p.enabled = p == variantOutfit || (rank.Unlimited && p.kind != AssetKind.Outfit);
+                                p.enabled = p == variantOutfit || p.InEveryScene || (rank.Unlimited && p.kind != AssetKind.Outfit);
                             Log($"{rank.name}: outfit {variantOutfit.Label}");
                         }
                         else
                         {
                             // VRChat counts hidden outfits too, so a ranked scene carries one outfit (the default,
-                            // switchable with the base's own clothes) and no accessories. Full keeps everything.
+                            // switchable with the base's own clothes) and only the extra parts that were picked. Full keeps everything.
                             var firstOutfit = outfits.FirstOrDefault();
                             if (rank.singleOutfit && !string.IsNullOrEmpty(config.rankOutfit))
                                 firstOutfit = outfits.FirstOrDefault(p => SamePackage(p.libraryPath, config.rankOutfit)) ?? firstOutfit;
-                            foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit;
+                            foreach (var p in recipe.data.parts) p.enabled = rank.Unlimited || p == firstOutfit || p.InEveryScene;
                         }
                         // Medium and Poor merge meshes and atlas textures too, but only when the avatar would
                         // otherwise have more meshes or material slots than the rank allows.
@@ -420,8 +641,9 @@ namespace Miffin.AvatarAssembler
                                 Log($"{rank.name} {c.severity}: {c.message}");
                             var errors = result.checks.Where(c => c.severity == CheckSeverity.Error).ToList();
 
-                            if (!rank.Unlimited && !string.IsNullOrEmpty(result.scenePath) && errors.Count == 0)
-                                BakeScene(recipe.AvatarName, result.scenePath, rank.name);
+                            // Also when a part failed: an unbaked scene looks nothing like what gets uploaded.
+                            var unbaked = !rank.Unlimited && !string.IsNullOrEmpty(result.scenePath) &&
+                                          !BakeScene(recipe.AvatarName, result.scenePath, rank.name);
                             var measured = Measure(recipe.AvatarName);
                             var label = RankContext.SceneTag == null ? rank.name : $"{RankContext.SceneTag} / {rank.name}";
                             var line = $"{label,-10} {result.scenePath}  ->  measured {measured?.overall ?? "not measured"}";
@@ -429,7 +651,19 @@ namespace Miffin.AvatarAssembler
                             Log("RESULT " + line);
                             if (measured != null)
                                 foreach (var l in measured.lines) report.AppendLine("             " + l);
+                            foreach (var c in result.checks.Where(c => c.message.StartsWith("Blender", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("Marshmallow", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("No material on", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("Replaced the avatar's own", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("Could not take off", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("The avatar has no", StringComparison.Ordinal) ||
+                                                                       c.message.StartsWith("Extra part", StringComparison.Ordinal) ||
+                                                                       c.message.Contains("props left out of this scene")))
+                                report.AppendLine("             " + c.message);
                             foreach (var e in errors) report.AppendLine("             ERROR: " + e.message);
+                            if (unbaked) report.AppendLine("             WARNING: this scene could not be baked, so it does not show the finished avatar. It is still optimised at upload.");
+                            foreach (var problem in errors.Select(e => e.message).Concat(unbaked ? new[] { "not baked" } : new string[0]))
+                                problems.Add($"WARNING: {label}: {problem}");
 
                             if (!string.IsNullOrEmpty(result.scenePath)) scenes++;
                             if ((string.Equals(rank.name, config.openRank, StringComparison.OrdinalIgnoreCase) && !openSceneIsRank) || openScene == null)
@@ -457,6 +691,7 @@ namespace Miffin.AvatarAssembler
                     Fail("No scene could be made. The lines above say why.");
                     return;
                 }
+                if (problems.Count > 0) report.Insert(0, string.Join(Environment.NewLine, problems) + Environment.NewLine + Environment.NewLine);
                 report.AppendLine("Scenes keep every original mesh; PhysBone trimming, polygon reduction and AAO merging");
                 report.AppendLine("are applied in each scene's setup and at upload. Open a scene, log in to the VRChat SDK,");
                 report.AppendLine("pick the avatar in the Builder and upload.");
@@ -631,13 +866,13 @@ namespace Miffin.AvatarAssembler
         /// real rank. The generated meshes and animators go in a Baked folder next to the scene. The imported
         /// avatar files are not touched; the Full scene stays editable.
         /// </summary>
-        private static void BakeScene(string avatarName, string scenePath, string rankName)
+        private static bool BakeScene(string avatarName, string scenePath, string rankName)
         {
             var measurer = TargetRegistry.Measurer;
-            if (measurer == null) return;
+            if (measurer == null) return false;
             var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             var root = scene.GetRootGameObjects().FirstOrDefault(g => g.name == avatarName);
-            if (root == null) return;
+            if (root == null) return false;
             var folder = $"{Path.GetDirectoryName(scenePath).Replace('\\', '/')}/Baked_{Path.GetFileNameWithoutExtension(scenePath)}";
             AssetDatabase.DeleteAsset(folder);
             try
@@ -647,11 +882,13 @@ namespace Miffin.AvatarAssembler
                 EditorSceneManager.MarkSceneDirty(scene);
                 EditorSceneManager.SaveScene(scene);
                 Log($"{rankName}: baked the finished avatar into the scene (assets in {folder}).");
+                return true;
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
                 Log($"{rankName}: could not bake the scene ({e.Message}); it still optimises at upload.");
+                return false;
             }
         }
 
@@ -692,20 +929,23 @@ namespace Miffin.AvatarAssembler
             foreach (var partPath in planned.parts)
             {
                 var item = LibraryIndex.Instance.Find(partPath);
-                var prefab = PickPrefab(item, planned.baseId, wantAvatar: false);
-                if (prefab == null)
+                var picks = PickPartPrefabs(item, planned.baseId);
+                if (picks.Count == 0)
                 {
                     report.AppendLine($"  skipped {partPath}: no outfit prefab or FBX model found after import.");
                     continue;
                 }
-                if (AssetDatabase.GetAssetPath(prefab).EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
-                    report.AppendLine($"  {Path.GetFileNameWithoutExtension(partPath)}: no prefab in the package, used its FBX model {Path.GetFileName(AssetDatabase.GetAssetPath(prefab))}.");
-                // An add-on sold as its own "base" (no avatar inside) goes on as a toggleable accessory.
-                var kind = item.kind == AssetKind.Base ? AssetKind.Accessory : item.kind;
-                var part = new RecipePart { kind = kind, libraryPath = item.relativePath };
-                part.SetPrefab(prefab);
-                recipe.data.parts.Add(part);
-                Log($"{planned.baseId}: {item.kind} {AssetDatabase.GetAssetPath(prefab)}");
+                foreach (var (prefab, slots) in picks)
+                {
+                    if (AssetDatabase.GetAssetPath(prefab).EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+                        report.AppendLine($"  {Path.GetFileNameWithoutExtension(partPath)}: no prefab in the package, used its FBX model {Path.GetFileName(AssetDatabase.GetAssetPath(prefab))}.");
+                    // An add-on sold as its own "base" (no avatar inside) goes on as a toggleable accessory.
+                    var kind = item.kind == AssetKind.Base ? AssetKind.Accessory : item.kind;
+                    var part = new RecipePart { kind = kind, libraryPath = item.relativePath, slots = slots, mode = item.partMode };
+                    part.SetPrefab(prefab);
+                    recipe.data.parts.Add(part);
+                    Log($"{planned.baseId}: {item.kind} {AssetDatabase.GetAssetPath(prefab)}");
+                }
             }
 
             EditorUtility.SetDirty(recipe);
@@ -714,11 +954,36 @@ namespace Miffin.AvatarAssembler
         }
 
         /// <summary>
+        /// The prefabs to place for a part. An ears and tail set often has a prefab for each: then both are used,
+        /// unless one prefab is named for the whole set. When only the ears of a set are wanted, that is the one used.
+        /// </summary>
+        private static List<(GameObject prefab, PartSlot slots)> PickPartPrefabs(LibraryItem item, string baseId)
+        {
+            var result = new List<(GameObject prefab, PartSlot slots)>();
+            var wanted = item?.partSlots ?? PartSlot.None;
+            if (wanted != PartSlot.None)
+            {
+                var whole = PickPrefab(item, baseId, false, n => PartSlots.Match(n) == wanted);
+                if (whole != null) return new List<(GameObject, PartSlot)> { (whole, wanted) };
+                foreach (var slot in PartSlots.Each(wanted))
+                {
+                    var one = PickPrefab(item, baseId, false, n => PartSlots.Match(n) == slot);
+                    if (one != null) result.Add((one, slot));
+                }
+                if (result.Count == PartSlots.Each(wanted).Count()) return result;
+                result.Clear();
+            }
+            var any = PickPrefab(item, baseId, wantAvatar: false);
+            if (any != null) result.Add((any, wanted));
+            return result;
+        }
+
+        /// <summary>
         /// For a base: the first prefab with a VRC Avatar Descriptor and a humanoid Animator.
         /// For a part: a prefab without a descriptor (Booth outfits often also ship a whole avatar wearing
         /// the outfit), preferring one named for the base.
         /// </summary>
-        private static GameObject PickPrefab(LibraryItem item, string baseId, bool wantAvatar)
+        private static GameObject PickPrefab(LibraryItem item, string baseId, bool wantAvatar, Func<string, bool> named = null)
         {
             if (item?.prefabs == null) return null;
             var names = AssemblerSettings.instance.knownBases
@@ -731,6 +996,7 @@ namespace Miffin.AvatarAssembler
                 var p = item.prefabs[i];
                 var path = AssetDatabase.GUIDToAssetPath(p.guid);
                 if (string.IsNullOrEmpty(path)) path = p.assetPath;
+                if (named != null && !named(Path.GetFileNameWithoutExtension(path))) continue;
                 var go = AssetDatabase.LoadAssetAtPath<GameObject>(path);
                 if (go == null) continue;
 
@@ -808,7 +1074,7 @@ namespace Miffin.AvatarAssembler
         private static List<LibraryItem> Deduplicate(List<LibraryItem> items)
         {
             var loose = new HashSet<string>(items.Where(i => !i.IsZip).Select(i => i.fileName), StringComparer.OrdinalIgnoreCase);
-            return items.Where(i => !(i.IsZip && i.innerPackages.Count > 0 &&
+            return items.Where(i => i.partMode != PartMode.FullOnly || !(i.IsZip && i.innerPackages.Count > 0 &&
                                       i.innerPackages.All(p => loose.Contains(Path.GetFileName(p.Replace('\\', '/'))))))
                 .ToList();
         }

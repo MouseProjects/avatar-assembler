@@ -22,7 +22,26 @@ namespace Miffin.AvatarAssembler
         {
             var result = new List<Entry>();
             using (var file = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
-            using (var gz = new GZipStream(file, CompressionMode.Decompress))
+                Walk(file, (name, size, read) =>
+                {
+                    if (name.EndsWith("/pathname", StringComparison.Ordinal) && size < 64 * 1024)
+                        result.Add(new Entry { guid = GuidOf(name), assetPath = PathnameText(read()) });
+                });
+            return result;
+        }
+
+        /// <summary>"&lt;guid&gt;/pathname" and the like: the folder name is the asset's GUID.</summary>
+        internal static string GuidOf(string entryName) => entryName.Substring(0, entryName.IndexOf('/'));
+
+        internal static string PathnameText(byte[] data) => Encoding.UTF8.GetString(data).Split('\n')[0].Trim().TrimEnd('\0');
+
+        /// <summary>
+        /// Calls visit(name, size, read) for each file in the package, in order. read() returns the file's content and
+        /// may only be called during the visit; files that are not read are skipped without being kept in memory.
+        /// </summary>
+        internal static void Walk(Stream package, Action<string, long, Func<byte[]>> visit)
+        {
+            using (var gz = new GZipStream(package, CompressionMode.Decompress))
             {
                 var header = new byte[512];
                 string longName = null;
@@ -51,21 +70,11 @@ namespace Miffin.AvatarAssembler
                     }
 
                     if (name.StartsWith("./")) name = name.Substring(2);
-                    if (name.EndsWith("/pathname", StringComparison.Ordinal) && size < 64 * 1024)
-                    {
-                        var data = ReadData(gz, size, padded);
-                        var text = Encoding.UTF8.GetString(data);
-                        var line = text.Split('\n')[0].Trim().TrimEnd('\0');
-                        var guid = name.Substring(0, name.IndexOf('/'));
-                        result.Add(new Entry { guid = guid, assetPath = line });
-                    }
-                    else
-                    {
-                        Skip(gz, padded);
-                    }
+                    var wasRead = false;
+                    visit(name, size, () => { wasRead = true; return ReadData(gz, size, padded); });
+                    if (!wasRead) Skip(gz, padded);
                 }
             }
-            return result;
         }
 
         private static byte[] ReadData(Stream s, long size, long padded)

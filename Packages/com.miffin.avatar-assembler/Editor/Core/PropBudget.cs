@@ -22,6 +22,9 @@ namespace Miffin.AvatarAssembler
 
         public static bool IsProp(Renderer r, AssembleContext ctx)
         {
+            // Ears or a tail worn instead of the avatar's own are part of the avatar: they are never left out.
+            foreach (var p in ctx.parts)
+                if (p.instance != null && p.part != null && p.part.Replaces && r.transform.IsChildOf(p.instance.transform)) return false;
             if (PropName.IsMatch(r.name) || PropName.IsMatch(r.gameObject.name)) return true;
             foreach (var p in ctx.parts)
                 if (p.instance != null && p.part != null && p.part.kind == AssetKind.Accessory && r.transform.IsChildOf(p.instance.transform))

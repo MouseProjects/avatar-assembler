@@ -17,11 +17,12 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
     {
         public const string OutfitParameter = "AA_Outfit";
 
-        // Direct children of a base that are part of the body, not clothes the outfit menu should hide.
+        // Objects of a base that are part of the body, not clothes the outfit menu should hide.
         private static readonly Regex BodyPart = new Regex(
             @"(?<![a-z])(body|face|head|hair|ears?|tails?|eyes?|teeth|tooth|tongue|lash(es)?|brows?|nails?|horns?|wings?|halo|tattoos?)(?![a-z])" +
             @"|mimi|kemo|shippo|underwear|inner|armature|anchor|素体|体|髪|顔|耳|尻尾|しっぽ",
             RegexOptions.IgnoreCase);
+        private static readonly Regex NotClothes = new Regex("marshmallow", RegexOptions.IgnoreCase);
 
         public int Order => 0;
 
@@ -37,6 +38,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 var removed = BaseClothes(ctx.root, placed);
                 if (outfits.Count > 0)
                 {
+                    removed.AddRange(UnderwearReplacedBy(outfits[0].instance, ctx.root, placed));
                     foreach (var go in removed)
                     {
                         go.SetActive(false);
@@ -52,7 +54,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
 
             if (!AssemblerSettings.instance.outfitMenu) return;
 
-            var accessories = ctx.parts.Where(p => p.part.kind == AssetKind.Accessory && p.instance != null).ToList();
+            var accessories = ctx.parts.Where(p => p.part.kind == AssetKind.Accessory && p.instance != null && !p.part.Replaces).ToList();
             var placedRoots = new HashSet<GameObject>(ctx.parts.Select(p => p.instance));
 
             if (outfits.Count > 0)
@@ -66,11 +68,17 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                 AddObjectToggle(baseItem, baseClothes);
                 foreach (var go in baseClothes) go.SetActive(false);
 
+                var underwear = outfits.Select(o => UnderwearReplacedBy(o.instance, ctx.root, placedRoots)).ToList();
                 for (var i = 0; i < outfits.Count; i++)
                 {
                     var o = outfits[i];
                     var item = CreateToggle(menu, Clean(o.instance.name), OutfitParameter, i + 1, isDefault: i == 0);
                     AddObjectToggle(item, new[] { o.instance });
+                    if (underwear[i].Count > 0)
+                    {
+                        AddObjectToggle(item, underwear[i], active: false);
+                        ctx.result.Add(CheckSeverity.Ok, $"{Clean(o.instance.name)} brings its own underwear; switched off with it: {string.Join(", ", underwear[i].Select(g => g.name))}.");
+                    }
                     o.instance.SetActive(false);
                 }
 
@@ -96,19 +104,81 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             }
         }
 
+        /// <summary>
+        /// The base's own clothes: meshes directly under the avatar, and groups of meshes ("kaguya_cloth"). A group that
+        /// also holds body parts is not taken whole; only the clothes inside it are.
+        /// </summary>
         public static List<GameObject> BaseClothes(GameObject root, HashSet<GameObject> placed)
         {
+            var animator = root.GetComponent<Animator>();
+            var hips = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
             var result = new List<GameObject>();
             foreach (Transform child in root.transform)
+                if (UnderwearOf(child) == Underwear.None) CollectClothes(child, placed, hips, result);
+            return result;
+        }
+
+        /// <summary>Adds the clothes in t to result. Returns true when all the visible meshes in t are clothes.</summary>
+        private static bool CollectClothes(Transform t, HashSet<GameObject> placed, Transform hips, List<GameObject> result)
+        {
+            var go = t.gameObject;
+            if (!go.activeSelf) return true;
+            if (placed.Contains(go) || (hips != null && hips.IsChildOf(t))) return false;
+            if (BodyPart.IsMatch(go.name) || NotClothes.IsMatch(go.name) || PartSlots.Match(go.name) != PartSlot.None) return false;
+            if (IsMesh(go))
             {
-                var go = child.gameObject;
-                if (placed.Contains(go) || !go.activeSelf) continue;
-                if (go.GetComponent<SkinnedMeshRenderer>() == null && go.GetComponent<MeshRenderer>() == null) continue;
-                if (BodyPart.IsMatch(go.name)) continue;
                 result.Add(go);
+                return true;
+            }
+
+            var inside = new List<GameObject>();
+            var all = true;
+            foreach (Transform child in t) all &= UnderwearOf(child) == Underwear.None && CollectClothes(child, placed, hips, inside);
+            // No meshes at all (menus, colliders, contacts): not clothes, and nothing that keeps a group from being clothes.
+            if (inside.Count == 0) return all;
+            if (all) result.Add(go);
+            else result.AddRange(inside);
+            return all;
+        }
+
+        /// <summary>The kind of underwear a base's object is, or None. See UnderwearNames.</summary>
+        private static Underwear UnderwearOf(Transform t)
+        {
+            var besideBra = false;
+            if (t.parent != null)
+                foreach (Transform other in t.parent)
+                    if ((UnderwearNames.Match(other.name, false) & Underwear.Top) != 0) besideBra = true;
+            return UnderwearNames.Match(t.name, besideBra);
+        }
+
+        /// <summary>The base's own underwear that has to come off under an outfit, because the outfit brings its own.</summary>
+        private static List<GameObject> UnderwearReplacedBy(GameObject outfit, GameObject root, HashSet<GameObject> placed)
+        {
+            var result = new List<GameObject>();
+            var brought = UnderwearNames.BroughtBy(outfit.GetComponentsInChildren<Renderer>(true)
+                .Where(r => ShownIn(r.transform, outfit.transform) && IsMesh(r.gameObject)).Select(r => r.name));
+            if (brought == Underwear.None) return result;
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                var t = r.transform;
+                if (!IsMesh(r.gameObject) || !ShownIn(t, root.transform)) continue;
+                if (placed.Any(p => p != null && t.IsChildOf(p.transform))) continue;
+                var kind = UnderwearOf(t);
+                // A one-piece set only comes off when the outfit has both halves.
+                if (kind != Underwear.None && (kind & ~brought) == Underwear.None) result.Add(r.gameObject);
             }
             return result;
         }
+
+        /// <summary>Switched on, apart from top itself, which the menu may have switched off.</summary>
+        private static bool ShownIn(Transform t, Transform top)
+        {
+            for (; t != null && t != top; t = t.parent)
+                if (!t.gameObject.activeSelf || t.CompareTag("EditorOnly")) return false;
+            return true;
+        }
+
+        private static bool IsMesh(GameObject go) => go.GetComponent<SkinnedMeshRenderer>() != null || go.GetComponent<MeshRenderer>() != null;
 
         private static GameObject CreateSubmenu(Transform root, string name)
         {
@@ -145,14 +215,15 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             return go;
         }
 
-        private static void AddObjectToggle(GameObject menuItem, IEnumerable<GameObject> targets)
+        private static void AddObjectToggle(GameObject menuItem, IEnumerable<GameObject> targets, bool active = true)
         {
-            var toggle = menuItem.AddComponent<ModularAvatarObjectToggle>();
+            var toggle = menuItem.GetComponent<ModularAvatarObjectToggle>();
+            if (toggle == null) toggle = menuItem.AddComponent<ModularAvatarObjectToggle>();
             foreach (var t in targets)
             {
                 var reference = new AvatarObjectReference();
                 reference.Set(t);
-                toggle.Objects.Add(new ToggledObject { Object = reference, Active = true });
+                toggle.Objects.Add(new ToggledObject { Object = reference, Active = active });
             }
         }
 

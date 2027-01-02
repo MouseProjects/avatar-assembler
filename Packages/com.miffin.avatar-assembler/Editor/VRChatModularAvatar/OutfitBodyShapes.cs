@@ -22,6 +22,30 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
     {
         public int Order => 5;
 
+        [InitializeOnLoadMethod]
+        private static void ShareWithBlender() => BlenderOptimizer.WornShapes = Worn;
+
+        /// <summary>What the switched-on Shape Changers of the scene will set when the avatar is built. "Delete" sets nothing: that skin goes.</summary>
+        private static IEnumerable<(SkinnedMeshRenderer renderer, string shape, float value)> Worn(GameObject root) =>
+            Changes(root).Where(c => c.change.ChangeType == ShapeChangeType.Set).Select(c => (c.renderer, c.change.ShapeName, c.change.Value));
+
+        /// <summary>The entries of the switched-on Shape Changers, ours and the outfit author's, with the mesh each one is for.</summary>
+        internal static IEnumerable<(ModularAvatarShapeChanger changer, SkinnedMeshRenderer renderer, ChangedShape change)> Changes(GameObject root)
+        {
+            foreach (var changer in root.GetComponentsInChildren<ModularAvatarShapeChanger>())
+            {
+                // "Inverted" ones act while their object is off.
+                var inverted = new SerializedObject(changer).FindProperty("m_inverted");
+                if (!changer.enabled || inverted != null && inverted.boolValue) continue;
+                foreach (var s in changer.Shapes ?? new List<ChangedShape>())
+                {
+                    var target = s.Object?.Get(changer);
+                    var renderer = target != null ? target.GetComponent<SkinnedMeshRenderer>() : null;
+                    if (renderer != null && renderer.sharedMesh != null) yield return (changer, renderer, s);
+                }
+            }
+        }
+
         // Blendshape names that adjust the body for clothes rather than for looks or expressions.
         private static readonly Regex ClothingShape = new Regex(
             @"kisekae|shrink|hide|delete|cut|[×✕]|_x$|socks?|shoes?|縮|消|隠|着せ替え|きせかえ",
@@ -55,6 +79,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                     for (var i = 0; i < mesh.blendShapeCount; i++)
                     {
                         var name = mesh.GetBlendShapeName(i);
+                        if (ctx.keepShapes.Contains(name)) continue;
                         var current = r.GetBlendShapeWeight(i);
                         float wanted;
                         if (refRenderer != null)

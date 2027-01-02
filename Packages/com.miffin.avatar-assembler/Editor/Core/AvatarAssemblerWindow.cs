@@ -219,7 +219,9 @@ namespace Miffin.AvatarAssembler
             }
             else
             {
-                part = new RecipePart { kind = item.kind, libraryPath = item.relativePath };
+                part = new RecipePart { kind = item.kind, libraryPath = item.relativePath, slots = item.partSlots, mode = item.partMode };
+                if (part.slots == PartSlot.None && item.kind != AssetKind.Outfit) part.slots = PartSlots.Match(item.DisplayName);
+                if (part.slots != PartSlot.None) part.kind = AssetKind.Accessory;
                 recipe.data.parts.Add(part);
             }
 
@@ -332,6 +334,26 @@ namespace Miffin.AvatarAssembler
                     Undo.RecordObject(recipe, "Pick prefab");
                     part.SetPrefab(picked);
                     EditorUtility.SetDirty(recipe);
+                }
+
+                if (!isBase && part.kind != AssetKind.Outfit)
+                {
+                    EditorGUI.BeginChangeCheck();
+                    var slots = (PartSlot)EditorGUILayout.EnumFlagsField(new GUIContent("Body part", "Which part of the avatar this is, if any"), part.slots);
+                    var mode = part.mode;
+                    if (slots != PartSlot.None)
+                        mode = EditorGUILayout.Popup("With the avatar's own", mode == PartMode.Replace ? 1 : 0,
+                            new[] { "Side by side", "Replace it" }) == 1 ? PartMode.Replace
+                            : mode == PartMode.Replace ? PartMode.SideBySide : mode;
+                    if (EditorGUI.EndChangeCheck())
+                    {
+                        Undo.RecordObject(recipe, "Edit part");
+                        part.slots = slots;
+                        part.mode = mode;
+                        // Placed as an accessory: it is not an outfit choice, and hair needs no separate handling.
+                        if (slots != PartSlot.None) part.kind = AssetKind.Accessory;
+                        EditorUtility.SetDirty(recipe);
+                    }
                 }
 
                 var item = part.LibraryItem;

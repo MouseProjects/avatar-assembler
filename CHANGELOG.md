@@ -3,6 +3,87 @@
 Every version of Miffin's Avatar Mouseembler. Each one is also listed under
 [Releases](https://github.com/MouseProjects/avatar-assembler/releases) with its own Setup .exe.
 
+## [Unreleased]
+
+### Added
+- **Extra parts** (new section under Outfits). Ears, tails, hair, horns, wings and other add-ons can come from any
+  number of other folders or single files, not only the avatar folder. Mouseembler recognises what each package is from
+  its name (English and Japanese); the type can be corrected in the list. For each one you tick, choose:
+  - **Side by side**: worn next to what the avatar already has, with its own menu toggle.
+  - **Replace the avatar's own**: the avatar's own ears, tail and so on are taken off in the generated scenes. Parts that
+    are separate objects are left out, and parts modelled into another mesh are removed from a copy of it, only ever as
+    whole pieces so no hole is left. If they are joined to the body they stay, and the report says so. The imported
+    avatar is never changed.
+  - **Full scene only**: a menu toggle in the Full scene, as accessories worked before.
+- The first two go in every ticked rank. When a rank runs out of triangles, side by side parts count as props and are
+  left out first; replacement parts count as the avatar itself.
+- Ears, tails, wings and glasses without a full armature now follow the head, chest or hips. One not made for the avatar
+  is fitted to it: standing ears go on top of its head, glasses in front of its eyes at the width of its face, and a tail starts
+  at its back. The report says what was moved and asks you to check it.
+- The report names an outfit's solid pieces that an extra part runs through, such as a stuffed toy on the back.
+- From a set (ears with a tail and bows, for example) only what you picked is used.
+- **Shader looks.** Next to the shader there is now a **Look**. The looks are the presets the shader's own authors ship
+  with it: Anime, Illustration, Soft with outlines and Standard for lilToon; lilToon style, QuickToon, QuickCel and
+  QuickFlat for Poiyomi Toon and Pro. The default is **As the creators made it**, which changes nothing.
+  - A look goes on copies of each scene's materials (`Materials_Look`), never on the imported ones, so it can be
+    changed on any later build without unlocking the shader.
+  - A few preset effects that looked wrong on a whole avatar are left out: Poiyomi's received shadows, second rim light,
+    clear coat, stylised highlight, back face tint and screen space AO.
+  - Outlines show in the Full scene. Ranks that pack materials together (Excellent and Good, and often Medium and Poor)
+    get the look's shading without them. Meshes that are scaled up in the scene, such as some ears and tails, get
+    thinner lines to match.
+  - Textures, tints, normal maps, emission and transparency are kept. Eyes, brows, lashes and the mouth are left alone.
+- **Poiyomi Pro** has its own entry in the Shader list. It is a paid shader and is not included: picking it asks for the
+  folder with your own copy, and the newest Poiyomi Pro .unitypackage in that folder is used. A Pro package that was
+  already in Settings is moved over by itself.
+- **Blender reduces the ranked scenes.** Build avatar now runs Blender by itself, in the background, to bring the avatar
+  down to each rank's triangle limit. There is nothing to do in Blender. Seams are welded before reducing, faces and
+  hands keep more detail, the neck and other places where two meshes meet stay lined up, and every mesh is checked for
+  holes, vanished pieces and shifted trims against the original. Spots that go wrong are kept as they were. If the limit
+  can't be reached without a hole, the scene stays over it and the report says so.
+  Props are still cut first, and the imported avatar is still never changed.
+- Feet and stockings are kept just under the shoes that cover them, so they don't poke through.
+- Skin that clothes delete anyway, such as feet in shoes, is taken out before reducing, so its triangles go to visible parts.
+- Bits of skin left behind inside closed shoes by that are removed too. Toes in open shoes stay.
+- Small bows, straps and badges no longer leave holes in the skin around them: skin under clothes goes only where it can't be seen past their edge, and never on the face.
+- Stockings, underwear and other tight clothes that the menu can switch sit a little further from the skin in ranked scenes, so it doesn't show through them.
+- Parts made at another scale, such as 100 times larger, are measured at their real size when Blender reduces them.
+- Hair strands no longer turn into dark streaks: large triangles in hair are also checked for how they catch the light.
+- Thin lines and marks on a face, such as a drawn mouth line, are kept in every rank.
+- The points that open the mouth and close the eyes furthest stay exactly where they were, at every rank.
+- A Blender on the PC is used when it is 5.2 or newer. Without one, the build downloads Blender once from blender.org
+  (about 400 MB, kept in `%LOCALAPPDATA%\Mouseembler`). If Blender can't be used, Meshia reduces the scene as before.
+- **Settings > Blender**: turn it off, or pick a blender.exe.
+- **Marshmallow chest physics** (tick box in the Outfits section), using your own copy of
+  [Marshmallow PB](https://booth.pm/ja/items/4511536), a paid asset by wataameya. The first tick asks for the file or
+  folder and remembers it (change it in Settings > Marshmallow PB); a button opens the Booth page if you don't have it.
+  Nothing from Marshmallow PB is included in Mouseembler.
+  It also finds the chest bones of a replaced body that keeps its own skeleton until upload (VRCFury Armature Link).
+  - Build Avatar imports it with its additional preset packs and sets it up: with the avatar's own preset when there is
+    one (Kaguya, for example), otherwise fitted to the breast bones and chest mesh. An avatar
+    without breast bones (Karin, for example) can't use it; the build report says so.
+  - It replaces the chest PhysBones of the avatar and its outfits in that scene only.
+  - It uses 18 PhysBones, so it goes in the **Poor** and **Full** scenes. Excellent, Good and Medium scenes keep the
+    avatar's own chest PhysBones. PC VRChat only; VRM files are not affected.
+
+### Fixed
+- Ranked scenes no longer keep a menu toggle for an accessory that was left out of them.
+- **Magenta outfits.** When a creator ships an outfit's materials or textures as a separate package, that package is now
+  found in the avatar folder (for an extra part from elsewhere: in that part's own folder) and imported with it. Packages with only PSD files are left out.
+- The build report now warns when a mesh still has no material, and names it.
+- **Extra parts left out without a word** when the avatar folder also holds a body add-on that looks like a second avatar.
+  They now go on the real avatar, and the report names every extra part that could not be used, with the reason.
+- **The avatar's own clothes showing under an outfit** when they sit in a group, like Kaguya's school outfit. They are
+  now taken off, or switched in the Outfits menu, like single pieces were before. Its underwear (Bra, Pants)
+  stays on as part of the body, except under an outfit that brings its own.
+- Ears and tails whose file name says in Japanese which avatar they are made for are no longer mistaken for outfits.
+- Plain-coloured clothes (black stockings, for example) in ranked scenes no longer turn see-through from a distance:
+  tiny textures get a proper place in the texture atlas, with a border around every texture.
+- Building only some ranks no longer makes the other ranks' textures blurry. Scenes that already look blurry are right
+  again after building them once more.
+- Props left out of a ranked scene no longer count towards its triangles, so the avatar isn't reduced more than needed.
+- Rank measurements no longer count objects tagged EditorOnly, which the upload leaves out.
+
 ## [1.6.1] - 2026-12-16
 
 ### Changed

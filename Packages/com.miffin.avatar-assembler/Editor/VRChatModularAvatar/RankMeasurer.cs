@@ -36,6 +36,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             try
             {
                 AvatarProcessor.ProcessAvatar(clone);
+                StripEditorOnly(clone);
                 var stats = new AvatarPerformanceStats(mobile);
                 AvatarPerformance.CalculatePerformanceStats(clone.name, clone, stats, mobile);
                 result.overall = stats.GetPerformanceRatingForCategory(AvatarPerformanceCategory.Overall).ToString();
@@ -82,6 +83,7 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
             try { baked = AvatarProcessor.ManualProcessAvatar(avatarRoot); }
             finally { avatarRoot.name = originalName; }
             baked.name = originalName;
+            StripEditorOnly(baked);
             baked.transform.SetPositionAndRotation(avatarRoot.transform.position, avatarRoot.transform.rotation);
 
             AssetDatabase.SaveAssets();
@@ -96,6 +98,16 @@ namespace Miffin.AvatarAssembler.VRChatModularAvatar
                     AssetDatabase.DeleteAsset("Assets/ZZZ_GeneratedAssets");
             }
             return baked;
+        }
+
+        /// <summary>
+        /// The upload leaves out objects tagged EditorOnly. Tools can add some while the avatar is built (Marshmallow
+        /// PB's placement dummies carry 12 colliders), and VRChat's rating would count them here.
+        /// </summary>
+        private static void StripEditorOnly(GameObject avatar)
+        {
+            foreach (var t in avatar.GetComponentsInChildren<Transform>(true))
+                if (t != null && t.gameObject != avatar && t.CompareTag("EditorOnly")) Object.DestroyImmediate(t.gameObject);
         }
 
         private static string Label(AvatarPerformanceCategory c)

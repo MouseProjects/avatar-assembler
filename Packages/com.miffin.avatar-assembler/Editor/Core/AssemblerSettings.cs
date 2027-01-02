@@ -66,8 +66,14 @@ namespace Miffin.AvatarAssembler
         [Tooltip("Set up the VRChat SDK's built-in face and eye tracking on the avatar descriptor: picks the face mesh and fills the tracking keys from its blendshapes.")]
         public bool faceTracking;
 
+        [Tooltip("Set up Marshmallow PB chest physics in PC VRChat scenes (needs your own copy of Marshmallow PB imported in the project).")]
+        public bool marshmallow;
+
         [Tooltip("The project's one toon shader (poiyomi or liltoon), set by Mouseembler. Empty: Poiyomi for missing shaders.")]
         public string projectShader = "";
+
+        [Tooltip("The look put on each scene's material copies, set by Mouseembler (see ShaderPresets). Empty or original: as the creators made them.")]
+        public string shaderPreset = "";
 
         [Tooltip("Reduce polygons at upload with Meshia to this many triangles on PC (0 = off). 70,000 is the PC Good limit.")]
         public int pcTriangleTarget = 70000;
@@ -160,6 +166,7 @@ namespace Miffin.AvatarAssembler
             EditorGUILayout.PropertyField(_so.FindProperty("outfitMenu"), new GUIContent("Outfit menu"));
             EditorGUILayout.PropertyField(_so.FindProperty("autoOptimize"), new GUIContent("Optimise with AAO"));
             EditorGUILayout.PropertyField(_so.FindProperty("faceTracking"), new GUIContent("Face and eye tracking"));
+            EditorGUILayout.PropertyField(_so.FindProperty("marshmallow"), new GUIContent("Marshmallow chest physics"));
             EditorGUILayout.PropertyField(_so.FindProperty("pcTriangleTarget"), new GUIContent("PC triangle target"));
 
             EditorGUILayout.Space();

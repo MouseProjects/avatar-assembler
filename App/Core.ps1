@@ -37,6 +37,11 @@ $VpmRepos = [ordered]@{
 $UniVrmRepo = 'vrm-c/UniVRM'
 $UniVrmFallback = '0.131.5'
 $UniVrmPackages = [ordered]@{ 'UniGLTF' = 'com.vrmc.gltf'; 'VRM' = 'com.vrmc.univrm'; 'VRM10' = 'com.vrmc.vrm' }
+# Blender does the triangle reduction (Packages\com.miffin.avatar-assembler\Blender~\optimize_avatar.py), without
+# a window. An installed Blender 5.2 or newer is used; otherwise this portable copy is downloaded once, from blender.org.
+$BlenderVersion = '5.2.6'
+$BlenderMinimum = '5.2.0'
+$BlenderSite = 'https://download.blender.org/release'
 # The apps a VRM can be made for (Mouseembler's tick boxes), and the VRM version each one reads.
 $VrmAppInfo = [ordered]@{
     'vseeface'  = @{ Label = 'VSeeFace'; Detail = 'VRM 0.x, with perfect sync when the face has ARKit shapes' }
@@ -50,6 +55,83 @@ $FreeShaders = [ordered]@{
     'liltoon'      = @{ Label = 'lilToon (free)'; Package = 'jp.lilxyzw.liltoon'; Family = 'liltoon' }
 }
 
+# Poiyomi Pro is paid, so it is never downloaded or bundled: the person points Mouseembler at the folder with their
+# own copy (settings.poiyomiProFolder), and its newest .unitypackage is imported.
+$PoiyomiPro = 'poiyomi-pro'
+
+# The looks offered next to the shader. Each one is a preset the shader's authors ship inside the shader itself;
+# keep the keys in step with ShaderPresets.cs in the Unity package.
+$ShaderPresets = @{
+    'liltoon' = [ordered]@{
+        'original'     = 'As the creators made it'
+        'lil-anime'    = 'Anime (hard shadows; outlines in Full)'
+        'lil-illust'   = 'Illustration (soft shadows; thin outlines in Full)'
+        'lil-outline'  = 'Soft with outlines (outlines in Full)'
+        'lil-standard' = 'Standard (soft, adds no outlines)'
+    }
+    'poiyomi' = [ordered]@{
+        'original' = 'As the creators made it'
+        'poi-lil'  = 'lilToon style (best match for Booth avatars)'
+        'poi-toon' = 'QuickToon (soft toon shadows)'
+        'poi-cel'  = 'QuickCel (crisp but subtle shadows)'
+        'poi-flat' = 'QuickFlat (even, no shadows)'
+    }
+}
+
+# True for the path of a Poiyomi Pro package, as older versions kept it in the paid shaders list.
+function Test-PoiyomiProName([string]$path) { [IO.Path]::GetFileName($path) -match 'poi.*pro' -and $path -match '\.unitypackage$' }
+
+# True when a .unitypackage (a gzipped tar) holds a Poiyomi Pro shader. Reads only as far as it needs to.
+function Test-PoiyomiProPackage([string]$file) {
+    $fs = $null; $gz = $null
+    try {
+        $fs = [IO.File]::OpenRead($file)
+        $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
+        $buf = New-Object byte[] 65536
+        $read = {
+            param([int]$count)
+            $got = 0
+            while ($got -lt $count) { $n = $gz.Read($buf, $got, $count - $got); if ($n -le 0) { break }; $got += $n }
+            $got
+        }
+        while ((& $read 512) -eq 512 -and $buf[0] -ne 0) {
+            $name = [Text.Encoding]::ASCII.GetString($buf, 0, 100).Split([char]0)[0]
+            $size = [Convert]::ToInt64(([Text.Encoding]::ASCII.GetString($buf, 124, 12).Trim([char]0, ' ')), 8)
+            $left = [long]([Math]::Ceiling($size / 512) * 512)
+            if ($name -match '(^|/)pathname$' -and $left -gt 0 -and $left -le $buf.Length) {
+                if ((& $read $left) -ne $left) { return $false }
+                $path = [Text.Encoding]::UTF8.GetString($buf, 0, $size).Split("`n")[0]
+                if ($path -match '(^|/)Poiyomi Pro[^/]*\.shader\s*$') { return $true }
+                continue
+            }
+            while ($left -gt 0) {
+                $want = [int][Math]::Min($left, $buf.Length)
+                if ((& $read $want) -ne $want) { return $false }
+                $left -= $want
+            }
+        }
+        return $false
+    } catch { return $false }
+    finally { if ($gz) { $gz.Dispose() }; if ($fs) { $fs.Dispose() } }
+}
+
+# The newest Poiyomi Pro .unitypackage in a folder (subfolders included), or $null.
+function Find-PoiyomiPro([string]$folder) {
+    if (-not $folder -or -not (Test-Path -LiteralPath $folder -PathType Container)) { return $null }
+    $files = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Filter *.unitypackage -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match 'poi' -and $_.Name -notmatch 'toon' } |
+        Sort-Object @{ Descending = $true; Expression = {
+            $v = [regex]::Match($_.BaseName, '\d+(\.\d+){1,3}')
+            if ($v.Success) { [version]$v.Value } else { [version]'0.0' } } }, @{ Descending = $true; Expression = { $_.LastWriteTimeUtc } })
+    foreach ($f in $files) { if (Test-PoiyomiProPackage $f.FullName) { return $f.FullName } }
+    return $null
+}
+
+# Marshmallow PB (chest physics, by wataameya) is a paid Booth asset. Mouseembler never ships or downloads it: the
+# person points at their own copy, and the build imports it from there. The link is where it is sold.
+$MarshmallowUrl = 'https://booth.pm/ja/items/4511536'
+$MarshmallowName = 'marshmallow|marshmello|mashumaro|ましゅまろ|マシュマロ'
+
 function Get-ShaderFamily([string]$choice) {
     if ($FreeShaders.Contains($choice)) { return $FreeShaders[$choice].Family }
     $n = [IO.Path]::GetFileName($choice).ToLowerInvariant()
@@ -60,6 +142,7 @@ function Get-ShaderFamily([string]$choice) {
 
 function Get-ShaderLabel([string]$choice) {
     if ($FreeShaders.Contains($choice)) { return $FreeShaders[$choice].Label }
+    if ($choice -eq $PoiyomiPro) { return 'Poiyomi Pro (paid, your own copy)' }
     return [IO.Path]::GetFileNameWithoutExtension($choice)
 }
 
@@ -86,7 +169,10 @@ function Remove-ShaderFolders([string]$projectDir, [string]$family) {
 function Get-ProjectShader([string]$projectDir) {
     $file = Join-Path $projectDir 'AvatarAssembler\shader.json'
     if (-not (Test-Path $file)) { return $null }
-    try { return (Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json) } catch { return $null }
+    try { $p = Get-Content $file -Raw -Encoding utf8 | ConvertFrom-Json } catch { return $null }
+    # Projects built before Poiyomi Pro had its own entry stored the package's path.
+    if ($p -and (Test-PoiyomiProName ([string]$p.choice))) { $p.choice = $PoiyomiPro }
+    return $p
 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -102,8 +188,12 @@ function Get-AppSettings {
         assetsFolder = ''; shaderPaths = @(); projectsFolder = ''; unityPath = ''; faceTracking = $false
         theme = 'system'; autoUpdate = $true; platforms = @('vrchat-pc'); setupDone = $false; skippedVersion = ''
         packageVersions = @{}; addToVcc = $false; defaultShader = 'poiyomi-toon'; textureLimits = $true
+        poiyomiProFolder = ''; shaderPresets = @{}
         ranks = @('Excellent', 'Good', 'Medium', 'Poor', 'Full')
+        extraPartPaths = @()
         vrmApps = @(); vrmCompanionVersion = '1.0'; vrmAuthor = ''
+        useBlender = $true; blenderPath = ''
+        marshmallow = $false; marshmallowPath = ''
     }
     $file = if (Test-Path $SettingsFile) { $SettingsFile } elseif (Test-Path $OldSettingsFile) { $OldSettingsFile } else { $null }
     if ($file) {
@@ -117,6 +207,17 @@ function Get-AppSettings {
     if ($s.packageVersions) { foreach ($p in $s.packageVersions.PSObject.Properties) { if ($p.Name -notin 'Keys', 'Values', 'Count', 'IsReadOnly', 'IsFixedSize', 'SyncRoot', 'IsSynchronized') { $pins[$p.Name] = [string]$p.Value } } }
     if ($s.packageVersions -is [hashtable]) { $pins = $s.packageVersions }
     $s.packageVersions = $pins
+    # The look last picked for each shader family.
+    $looks = @{}
+    foreach ($fam in $ShaderPresets.Keys) { $looks[$fam] = if ($s.shaderPresets.$fam) { [string]$s.shaderPresets.$fam } else { 'original' } }
+    $s.shaderPresets = $looks
+    # Older versions listed the Poiyomi Pro package under the paid shaders.
+    $oldPro = @($s.shaderPaths | Where-Object { $_ -and (Test-PoiyomiProName $_) })
+    if ($oldPro.Count) {
+        if (-not $s.poiyomiProFolder) { $s.poiyomiProFolder = [IO.Path]::GetDirectoryName($oldPro[0]) }
+        $s.shaderPaths = @($s.shaderPaths | Where-Object { $_ -and -not (Test-PoiyomiProName $_) })
+        if (Test-PoiyomiProName ([string]$s.defaultShader)) { $s.defaultShader = $PoiyomiPro }
+    }
     # The installer's "check for updates" tick, until the person changes it in the app.
     if (-not (Test-Path $SettingsFile)) {
         try { $s.autoUpdate = [bool](Get-ItemPropertyValue 'HKCU:\Software\Mouseembler' -Name AutoUpdate -ErrorAction Stop) } catch { }
@@ -213,6 +314,95 @@ function Install-UnityEditor([string[]]$platforms) {
     if (-not $exe) { throw "Unity Hub finished (code $($p.ExitCode)) but Unity $UnityVersion is not there. See $log" }
     Write-Step "Unity $UnityVersion installed: $exe"
     Write-Line "@@UNITY $exe"
+}
+
+# ---------------------------------------------------------------- Blender
+
+# "5.2.3" from "Blender 5.2.3 LTS", or '' when the file is not a Blender that runs.
+function Get-BlenderExeVersion([string]$exe) {
+    $ErrorActionPreference = 'Continue'   # Windows PowerShell turns a program's warnings into errors otherwise
+    try {
+        foreach ($line in @(& $exe --background --version 2>$null)) { if ("$line" -match '^Blender (\d+\.\d+(\.\d+)?)') { return $Matches[1] } }
+    } catch { }
+    return ''
+}
+
+function Test-BlenderVersion([string]$version) {
+    if (-not $version) { return $false }
+    $v = ConvertTo-SemVer $version
+    return ((Compare-SemVer $v (ConvertTo-SemVer $BlenderMinimum)) -ge 0) -and $v.Major -eq (ConvertTo-SemVer $BlenderMinimum).Major
+}
+
+function Get-BlenderCandidates {
+    $c = New-Object System.Collections.Generic.List[string]
+    $c.Add((Join-Path $DataDir "blender\blender-$BlenderVersion-windows-x64\blender.exe"))
+    # The version Mouseembler is tested with first, then the newest.
+    $found = Get-ChildItem (Join-Path $env:ProgramFiles 'Blender Foundation') -Directory -ErrorAction SilentlyContinue |
+        Sort-Object @{ Expression = { $_.Name -like '*5.2*' }; Descending = $true }, @{ Expression = 'Name'; Descending = $true }
+    foreach ($d in $found) { $c.Add((Join-Path $d.FullName 'blender.exe')) }
+    foreach ($key in 'HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam') {
+        $p = Get-ItemProperty $key -ErrorAction SilentlyContinue
+        foreach ($dir in $p.SteamPath, $p.InstallPath) { if ($dir) { $c.Add((Join-Path $dir 'steamapps\common\Blender\blender.exe')) } }
+    }
+    $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+}
+
+# A Blender that can do the reduction, or $null.
+function Find-Blender([string]$preferred) {
+    foreach ($exe in @($preferred) + @(Get-BlenderCandidates)) {
+        if ($exe -and (Test-Path $exe) -and (Test-BlenderVersion (Get-BlenderExeVersion $exe))) { return $exe }
+    }
+    return $null
+}
+
+# Blender's own portable zip, checked against blender.org's checksum and unpacked next to Mouseembler's other
+# downloads. Nothing is installed in Windows, and a Blender the person has is not touched.
+function Install-Blender {
+    $dir = Join-Path $DataDir 'blender'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $name = "blender-$BlenderVersion-windows-x64"
+    $folder = "$BlenderSite/Blender$(($BlenderVersion -split '\.')[0..1] -join '.')"
+    $zip = Join-Path $dir "$name.zip"
+    Write-Step "  downloading Blender $BlenderVersion from blender.org (one time, about 400 MB)"
+    $sums = (Invoke-WebRequest "$folder/blender-$BlenderVersion.sha256" -UseBasicParsing -UserAgent "Mouseembler/$AppVersion" -TimeoutSec 60).Content
+    if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
+    $line = @($sums -split "`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($name))\.zip\s*$" })[0]
+    if (-not $line) { throw "blender.org lists no checksum for $name.zip" }
+    $want = ($line.Trim() -split '\s+')[0]
+    # Windows PowerShell's progress bar makes a big download many times slower.
+    $ProgressPreference = 'SilentlyContinue'
+    Invoke-WebRequest "$folder/$name.zip" -OutFile $zip -UseBasicParsing -UserAgent "Mouseembler/$AppVersion"
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { Remove-Item $zip -Force; throw 'The Blender download is damaged (checksum mismatch).' }
+    # Unpacked under a temporary name first, so a build that is stopped halfway never leaves half a Blender.
+    $part = Join-Path $dir "$name.part"
+    if (Test-Path $part) { Remove-Item $part -Recurse -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $part)
+    $dest = Join-Path $dir $name
+    if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+    Move-Item (Join-Path $part $name) $dest
+    Remove-Item $part -Recurse -Force
+    Remove-Item $zip -Force
+    return (Join-Path $dest 'blender.exe')
+}
+
+# The Blender this build uses, or '' (then Meshia reduces the triangles inside Unity, as before 1.7).
+function Get-BuildBlender($s, [string[]]$ranks) {
+    if (-not $s.useBlender) { Write-Step 'Blender optimisation: off (Settings > Blender)'; return '' }
+    if (@($ranks).Count -and -not @($ranks | Where-Object { $_ -ne 'Full' }).Count) { return '' }   # the Full scene is not reduced
+    try {
+        $exe = Find-Blender ([string]$s.blenderPath)
+        if (-not $exe) {
+            Write-Step "No Blender $(($BlenderMinimum -split '\.')[0..1] -join '.') or newer on this PC; getting one for the triangle reduction"
+            $exe = Install-Blender
+            if (-not (Test-BlenderVersion (Get-BlenderExeVersion $exe))) { throw 'The downloaded Blender does not start on this PC.' }
+        }
+        Write-Step "Blender $(Get-BlenderExeVersion $exe) at $exe"
+        return $exe
+    } catch {
+        Write-Step "  Blender is not available ($($_.Exception.Message)). Unity (Meshia) reduces the triangles instead."
+        return ''
+    }
 }
 
 # ---------------------------------------------------------------- VPM packages (what ALCOM does)
@@ -433,6 +623,65 @@ function Install-UniVrm([string]$projectDir, $pins) {
 }
 
 # A new, empty Unity project: Unity fills in the rest of ProjectSettings the first time it opens it.
+# ---------------------------------------------------------------- Marshmallow PB (the person's own copy)
+
+function Get-NameVersion([string]$name) {
+    if ($name -match '(\d+(?:\.\d+)+)') { try { return [version]$Matches[1] } catch { } }
+    if ($name -match '(?i)v(?:er)?[\s_.]*(\d+)') { return [version]"$($Matches[1]).0" }
+    return [version]'0.0'
+}
+
+# The .unitypackage files at the chosen location (a file or a folder), main package first, then the additional
+# avatar presets. Zips are unpacked into Mouseembler's own data folder; the originals are only read.
+# Returns @{ Main; Presets; Error }.
+function Get-MarshmallowPackages([string]$location) {
+    $none = @{ Main = ''; Presets = @(); Error = '' }
+    if (-not $location) { $none.Error = 'No Marshmallow PB location is set.'; return $none }
+    if (-not (Test-Path -LiteralPath $location)) { $none.Error = "Marshmallow PB was not found at $location."; return $none }
+    $item = Get-Item -LiteralPath $location
+    if ($item.PSIsContainer) {
+        $files = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -File -ErrorAction SilentlyContinue)
+        # In a folder of its own every package counts; in a mixed folder only the ones named for it.
+        if ($item.Name -notmatch $MarshmallowName) { $files = @($files | Where-Object { $_.FullName.Substring($item.FullName.Length) -match $MarshmallowName }) }
+    } else {
+        $files = @($item) + @(Get-ChildItem -LiteralPath $item.DirectoryName -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -ne $item.FullName -and $_.Name -match $MarshmallowName })
+    }
+    $packages = New-Object System.Collections.Generic.List[object]
+    foreach ($f in $files) {
+        if ($f.Extension -eq '.unitypackage') { $packages.Add([pscustomobject]@{ Path = $f.FullName; Label = $f.Name }) }
+        elseif ($f.Extension -eq '.zip') {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            try {
+                $dest = Join-Path $DataDir ("marshmallow\{0}-{1}" -f ($f.BaseName -replace '[^\w\-.]', '_'), $f.Length)
+                $archive = [IO.Compression.ZipFile]::OpenRead($f.FullName)
+                try {
+                    foreach ($e in $archive.Entries) {
+                        if (-not $e.Name -or [IO.Path]::GetExtension($e.Name) -ne '.unitypackage') { continue }
+                        New-Item -ItemType Directory -Force $dest | Out-Null
+                        # Only the file name is used, so an entry can't be written outside the folder.
+                        $out = Join-Path $dest ($e.Name -replace '[\\/:*?"<>|]', '_')
+                        if (-not (Test-Path -LiteralPath $out) -or (Get-Item -LiteralPath $out).Length -ne $e.Length) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }
+                        $packages.Add([pscustomobject]@{ Path = $out; Label = $e.Name })
+                    }
+                } finally { $archive.Dispose() }
+            } catch { $none.Error = "Could not read $($f.Name): $($_.Exception.Message)" }
+        }
+    }
+    $isPreset = 'preset|プリセット|追加|additional|vol\W*\d|dlc'
+    $newest = { param($list) $list | Sort-Object @{ Expression = { Get-NameVersion $_.Label }; Descending = $true } | Select-Object -First 1 }
+    $main = & $newest @($packages | Where-Object { $_.Label -notmatch $isPreset })
+    if (-not $main) {
+        if (-not $none.Error) { $none.Error = "No Marshmallow PB .unitypackage (or a .zip holding it) was found at $location." }
+        return $none
+    }
+    # The newest version of each preset pack.
+    $presets = @($packages | Where-Object { $_.Label -match $isPreset } |
+        Group-Object { ($_.Label.ToLowerInvariant() -replace '(?<!vol\W*)(?<!\d)v(er)?[\s_.]*\d+(\.\d+)*', '') } |
+        ForEach-Object { (& $newest $_.Group).Path } | Sort-Object)
+    return @{ Main = $main.Path; Presets = $presets; Error = '' }
+}
+
 function New-UnityProject([string]$projectDir) {
     foreach ($d in 'Assets', 'Packages', 'ProjectSettings') { New-Item -ItemType Directory -Force (Join-Path $projectDir $d) | Out-Null }
     $template = Join-Path $VccDir 'VRCTemplates\Avatar'
@@ -456,14 +705,60 @@ function New-UnityProject([string]$projectDir) {
 
 # ---------------------------------------------------------------- the build
 
+# The import stage through Unity's command line tool, which closes Unity as soon as the called method returns. Each run
+# imports packages until one brings scripts; the next run starts with those scripts loaded.
+function Invoke-ImportInRuns([string]$unity, [string]$projectDir) {
+    $queue = Join-Path $projectDir 'AvatarAssembler\import-queue.json'
+    Remove-Item $queue -ErrorAction SilentlyContinue
+    $method = 'ImportStageInRuns'; $before = ''
+    for ($run = 1; ; $run++) {
+        $name = if ($run -eq 1) { 'avatar-assembler-import.log' } else { "avatar-assembler-import-$run.log" }
+        Invoke-UnityStage $unity $projectDir "Miffin.AvatarAssembler.AutoBuild.$method" $name $true 60
+        if (-not (Test-Path $queue)) { break }
+        $now = [IO.File]::ReadAllText($queue)
+        if ($now -eq $before) { throw "Unity stopped importing before the last package. See $(Join-Path $projectDir "Logs\$name")" }
+        $before = $now; $method = 'ImportStageNextRun'
+    }
+    $last = Join-Path $projectDir "Logs\$name"
+    if (-not ((Test-Path $last) -and (Select-String -Path $last -SimpleMatch -Quiet -Pattern '[Avatar Assembler] Import stage done.'))) {
+        throw "Unity closed without finishing the import. See $last"
+    }
+}
+
+# Started by Unity's command line tool, Unity writes the Hub sign-in token into its log. Takes it out again.
+function Remove-UnityToken([string[]]$files) {
+    $secrets = @()
+    $texts = @{}
+    foreach ($f in $files) {
+        if (-not (Test-Path $f)) { continue }
+        $texts[$f] = [IO.File]::ReadAllText($f)
+        foreach ($m in [regex]::Matches($texts[$f], '-(?:accessToken|hubSessionId)["'',]*[\s=:]+["'']?([^\s"'',]{6,})')) { $secrets += $m.Groups[1].Value }
+    }
+    $secrets = @($secrets | Where-Object { $_ -notlike '-*' } | Select-Object -Unique)
+    foreach ($f in $texts.Keys) {
+        $t = $texts[$f]
+        foreach ($s in $secrets) { $t = $t.Replace($s, '<removed>') }
+        if ($t -cne $texts[$f]) { [IO.File]::WriteAllText($f, $t) }
+    }
+}
+
 function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method, [string]$logName, [bool]$quit = $true, [int]$timeoutMinutes = 120) {
     $log = Join-Path $projectDir "Logs\$logName"
     New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
     $unityArgs = @('-batchmode', '-projectPath', "`"$projectDir`"", '-executeMethod', $method, '-logFile', "`"$log`"")
     if ($quit) { $unityArgs = @('-quit') + $unityArgs }
-    $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
+    if ($env:MOUSEEMBLER_UNITY_CLI) {
+        # Unity's terms let AI agents run the editor only through Unity's own command line tool, so test builds that an
+        # agent starts set this to its path. It adds -batchmode, -quit and the project path itself. Its exit code only
+        # says whether Unity failed; Unity's own code is in its text, kept next to the log.
+        $cliLog = [IO.Path]::ChangeExtension($log, '.cli.txt')
+        $unityArgs = @('run', "`"$projectDir`"", '--non-interactive', '--timeout', ($timeoutMinutes * 60), '--', '-executeMethod', $method, '-logFile', "`"$log`"")
+        $p = Start-Process $env:MOUSEEMBLER_UNITY_CLI -ArgumentList $unityArgs -PassThru -NoNewWindow -RedirectStandardOutput $cliLog -RedirectStandardError "$cliLog.err"
+    } else {
+        $p = Start-Process $unity -ArgumentList $unityArgs -PassThru
+    }
     $null = $p.Handle
-    $deadline = (Get-Date).AddMinutes($timeoutMinutes)
+    $deadline = (Get-Date).AddMinutes($timeoutMinutes + 1)
     $lastStatus = ''
     $readNew = {
         # Reads only what Unity added to its log since last time; the log grows to tens of MB.
@@ -495,7 +790,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     $started = Get-Date
     while (-not $p.HasExited) {
         Start-Sleep -Seconds 2
-        if ((Get-Date) -gt $deadline) { Stop-Process -Id $p.Id -Force; throw "Unity took longer than $timeoutMinutes minutes and was stopped. See $log" }
+        if ((Get-Date) -gt $deadline) { Stop-Process -Id $p.Id -Force; if ($cliLog) { try { Remove-UnityToken $log, $cliLog, "$cliLog.err" } catch { Write-Step "  The Unity sign-in token could not be taken out of $log. Don't share that file." } }; throw "Unity took longer than $timeoutMinutes minutes and was stopped. See $log" }
         & $readNew
         $last = $script:aaLast
         if ($last.Length -gt 70) { $last = '...' + $last.Substring($last.Length - 67) }
@@ -506,6 +801,7 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
     Start-Sleep -Milliseconds 500
     & $readNew
     if ($script:aaReader) { $script:aaReader.Dispose(); $script:aaReader = $null }
+    if ($cliLog) { Remove-UnityToken $log, $cliLog, "$cliLog.err" }
     if (Test-Path $log) {
         $errors = Select-String -Path $log -Pattern 'error CS\d+' | Select-Object -First 5
         foreach ($e in $errors) { Write-Step ("  compile error: " + $e.Line) }
@@ -522,12 +818,19 @@ function Invoke-UnityStage([string]$unity, [string]$projectDir, [string]$method,
 function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFolder, [string]$projectName, [string]$unityPath,
     [string]$rankOutfit, [bool]$faceTracking = $false, [bool]$allOutfits = $false, [string[]]$comboOutfits = @(), [string]$comboRank = 'Good',
     [string]$shaderChoice = '', [bool]$replaceShader = $false, [bool]$textureLimits = $true, [string[]]$ranks = @(),
-    [string[]]$vrmApps = @()) {
+    [string[]]$vrmApps = @(), [string]$shaderPreset = '', [string]$partsFile = '', [string]$marshmallowPath = '') {
     if (-not (Test-Path $assets)) { throw "Avatar assets folder not found: $assets" }
     if (-not $projectName) { $projectName = (Split-Path -Leaf $assets.TrimEnd('\')) -replace '[^\w\-]', '' }
     $projectDir = Join-Path $projectsFolder $projectName
     $unity = Find-Unity $unityPath
     Write-Step "Unity $(Get-UnityExeVersion $unity) at $unity"
+    $marshmallow = @()
+    if ($marshmallowPath) {
+        $mp = Get-MarshmallowPackages $marshmallowPath
+        if ($mp.Error) { throw "$($mp.Error) Pick it again in Settings > Marshmallow PB, or untick Marshmallow chest physics." }
+        $marshmallow = @($mp.Main) + @($mp.Presets)
+        Write-Step "Marshmallow chest physics: $((($marshmallow | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))"
+    }
     if (-not (Test-UnityLicense)) { Write-Step "  No Unity licence found on this PC. If the build stops, sign in to Unity Hub and add a free Personal licence." }
 
     if (Test-Path (Join-Path $projectDir 'ProjectSettings')) {
@@ -544,8 +847,20 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     if ($shaderChoice) {
         $family = Get-ShaderFamily $shaderChoice
         if ($FreeShaders.Contains($shaderChoice)) { $roots += $FreeShaders[$shaderChoice].Package; $shaders = @() }
+        elseif ($shaderChoice -eq $PoiyomiPro) {
+            $proFolder = [string](Get-AppSettings).poiyomiProFolder
+            $pro = Find-PoiyomiPro $proFolder
+            if (-not $pro) { throw "No Poiyomi Pro .unitypackage found in '$proFolder'. Pick Poiyomi Pro again on the main window and choose the folder with your copy." }
+            $shaders = @($pro)
+            Write-Step "Poiyomi Pro package: $pro"
+        }
         else { $shaders = @($shaderChoice) }
         Write-Step "Shader: $(Get-ShaderLabel $shaderChoice)"
+        $looks = $ShaderPresets[$family]
+        if (-not $shaderPreset) { $shaderPreset = 'original' }
+        if (-not $looks) { $shaderPreset = 'original' }
+        elseif (-not $looks.Contains($shaderPreset)) { throw "'$shaderPreset' is not a look for this shader. Use one of: $(@($looks.Keys) -join ', ')" }
+        else { Write-Step "Look: $($looks[$shaderPreset])" }
         $old = Get-ProjectShader $projectDir
         if ($old -and $old.choice -ne $shaderChoice) {
             $oldIsFree = $FreeShaders.Contains([string]$old.choice)
@@ -605,6 +920,16 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     ($manifest | ConvertTo-Json -Depth 6) | Set-Content $manifestPath -Encoding utf8
     Write-Step "Added the Mouseembler Unity package ($AppVersion)"
 
+    $extraParts = @()
+    if ($partsFile) {
+        $extraParts = @((Get-Content -LiteralPath $partsFile -Raw -Encoding utf8 | ConvertFrom-Json).parts | Where-Object { $_ -and $_.path })
+        foreach ($p in $extraParts) {
+            if (-not (Test-Path -LiteralPath $p.path)) { Write-Step "  Extra part not found, left out: $($p.path)"; continue }
+            if ($p.mode -ne 'skip') { Write-Step "Extra part: $([IO.Path]::GetFileName($p.path)) ($((Get-SlotLabel $p.slots).ToLowerInvariant()), $($PartModes[[string]$p.mode].ToLowerInvariant()))" }
+        }
+    }
+    $blender = Get-BuildBlender $appSettings $ranks
+
     $aaDir = Join-Path $projectDir 'AvatarAssembler'
     New-Item -ItemType Directory -Force $aaDir | Out-Null
     Remove-Item (Join-Path $aaDir 'report.txt') -ErrorAction SilentlyContinue
@@ -619,21 +944,26 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
         comboOutfits = @($comboOutfits | Where-Object { $_ })
         comboRank    = $comboRank
         shaderFamily = $family
+        shaderPreset = $shaderPreset
         removeShaderFamily = $removeFamily
         textureLimits = $textureLimits
+        blenderPath  = [string]$blender
         vrmApps      = $vrmApps
+        extraParts   = @($extraParts | ForEach-Object { [ordered]@{ path = [string]$_.path; slots = [string]$_.slots; mode = [string]$_.mode } })
         vrmCompanionVersion = $(if ($appSettings.vrmCompanionVersion) { [string]$appSettings.vrmCompanionVersion } else { '1.0' })
         vrmAuthor    = [string]$appSettings.vrmAuthor
+        marshmallowPackages = @($marshmallow)
     }
     if (@($comboOutfits | Where-Object { $_ }).Count -ge 2) { Write-Step "Combined outfits (a scene for each ticked rank): $($comboOutfits -join ' + ')" }
     if ($allOutfits) { Write-Step "All outfits: every outfit gets its own folder with a scene for each rank" }
     elseif ($rankOutfit) { Write-Step "Excellent and Good scenes will wear: $rankOutfit" }
     if ($faceTracking) { Write-Step "Face and eye tracking: on (VRChat SDK built-in Face Tracking)" }
     if ($vrmApps.Count) { Write-Step "VRM: one .vrm per outfit for $(($vrmApps | ForEach-Object { $VrmAppInfo[$_].Label }) -join ' and '), saved in $projectDir\VRM Exports" }
-    ($config | ConvertTo-Json) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
+    ($config | ConvertTo-Json -Depth 4) | Set-Content (Join-Path $aaDir 'autobuild.json') -Encoding utf8
 
     Write-Step "Step 1 of 2: importing shaders and avatar packages (Unity runs in the background; this takes a while)"
-    Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.ImportStage' 'avatar-assembler-import.log' $false 60
+    if ($env:MOUSEEMBLER_UNITY_CLI) { Invoke-ImportInRuns $unity $projectDir }
+    else { Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.ImportStage' 'avatar-assembler-import.log' $false 60 }
     Write-Step "Step 2 of 2: building one scene per performance rank and measuring each"
     Invoke-UnityStage $unity $projectDir 'Miffin.AvatarAssembler.AutoBuild.GenerateStage' 'avatar-assembler-generate.log'
 
@@ -644,7 +974,7 @@ function Invoke-Build([string]$assets, [string[]]$shaders, [string]$projectsFold
     }
     if ($shaderChoice) {
         # Locks the project to this shader in Mouseembler until the person unlocks it.
-        ([ordered]@{ choice = $shaderChoice; family = $family; label = (Get-ShaderLabel $shaderChoice) } | ConvertTo-Json) |
+        ([ordered]@{ choice = $shaderChoice; family = $family; label = (Get-ShaderLabel $shaderChoice); preset = $shaderPreset } | ConvertTo-Json) |
             Set-Content (Join-Path $aaDir 'shader.json') -Encoding utf8
     }
     if ($appSettings.addToVcc) {
@@ -678,6 +1008,70 @@ function Get-OutfitCandidates([string]$assets) {
         if (-not $covered) { $f }
     }
     $keep | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length + 1) }
+}
+
+# ---------------------------------------------------------------- extra parts (ears, tails, hair and other add-ons)
+
+$PartChoicesFile = Join-Path (Split-Path -Parent $SettingsFile) 'parts.json'
+$PartModes = [ordered]@{
+    'add'     = 'Side by side'
+    'replace' = "Replace the avatar's own"
+    'full'    = 'Full scene only'
+    'skip'    = 'Left out'
+}
+
+# Names are recognised by the Unity package's own code, so the window and the build always agree.
+function Get-PartSlots([string]$name) {
+    if (-not ('Miffin.AvatarAssembler.PartSlots' -as [type])) {
+        Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PackageDir 'Editor\Core\PartSlots.cs'), [Text.Encoding]::UTF8))
+    }
+    $s = [Miffin.AvatarAssembler.PartSlots]::Match($name)
+    return (@([Miffin.AvatarAssembler.PartSlots]::Each($s)) | ForEach-Object { $_.ToString().ToLowerInvariant() }) -join ','
+}
+
+function Get-SlotLabel([string]$slots) {
+    if (-not $slots) { return 'Other accessory' }
+    $t = ($slots -split ',') -join ' + '
+    return $t.Substring(0, 1).ToUpperInvariant() + $t.Substring(1)
+}
+
+# The add-ons to offer: ears, tails and so on in the avatar folder, and every package in the extra folders and files.
+# Shaders, textures and outfits are left to their own places. A zip and the package extracted from it are listed once.
+function Get-PartCandidates([string]$assets, [string[]]$extraPaths) {
+    $script:marshmallowSkipped = $false   # the window says so when it happens
+    $main = if ($assets -and (Test-Path -LiteralPath $assets)) { (Resolve-Path -LiteralPath $assets).ProviderPath.TrimEnd('\', '/') } else { '' }
+    $sources = @(foreach ($p in $extraPaths) { if ($p -and (Test-Path -LiteralPath $p)) { @{ Path = (Resolve-Path -LiteralPath $p).ProviderPath.TrimEnd('\', '/'); Extra = $true } } })
+    if ($main) { $sources += @{ Path = $main; Extra = $false } }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($src in $sources) {
+        $single = Test-Path -LiteralPath $src.Path -PathType Leaf
+        $files = @(Get-ChildItem -LiteralPath $src.Path -Recurse:(-not $single) -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.unitypackage', '.zip' })
+        $byStem = [ordered]@{}
+        foreach ($f in ($files | Sort-Object FullName)) {
+            $rel = if ($single) { $f.Name } else { $f.FullName.Substring($src.Path.Length + 1) }
+            # Marshmallow PB (chest physics) is a tool with its own setup, not a part to put on the avatar.
+            if ($f.FullName -match $MarshmallowName) { $script:marshmallowSkipped = $true; continue }
+            $slots = Get-PartSlots $f.BaseName
+            if ($f.BaseName -match '(?<![a-z])(psd|textures?|materials?|matpack|shaders?|poiyomi|liltoon)(?![a-z])|テクスチャ|マテリアル') { continue }
+            # In the avatar folder only recognised parts are offered; its outfits keep going to the outfit list.
+            if (-not $src.Extra -and (-not $slots -or $rel -match 'outfit|oufit|clothes|clothing|costume|衣装')) { continue }
+            $item = [pscustomobject]@{ Path = $f.FullName; Name = $f.BaseName; Slots = $slots; Extra = $src.Extra; Single = $single
+                Where = $(if ($single) { Split-Path -Leaf (Split-Path -Parent $f.FullName) } else { @((Split-Path -Leaf $src.Path), (Split-Path -Parent $rel)) -ne '' -join '\' }) }
+            $stem = $f.BaseName.ToLowerInvariant() -replace '^\d+\.\s*', ''
+            if (-not $byStem.Contains($stem) -or $f.Extension -eq '.unitypackage') { $byStem[$stem] = $item }
+        }
+        foreach ($i in $byStem.Values) { if ($seen.Add($i.Path)) { $i } }
+    }
+}
+
+# What was chosen for each part, remembered for each avatar folder: a list of { avatar, path, use, slots, mode }.
+function Get-PartChoices {
+    if (-not (Test-Path $PartChoicesFile)) { return @() }
+    try { return @((Get-Content $PartChoicesFile -Raw -Encoding utf8 | ConvertFrom-Json).choices | Where-Object { $_ }) } catch { return @() }
+}
+function Save-PartChoices($choices) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $PartChoicesFile) | Out-Null
+    (@{ choices = @($choices) } | ConvertTo-Json -Depth 4) | Set-Content $PartChoicesFile -Encoding utf8
 }
 
 function Get-UnityForProject([string]$projectDir) {
