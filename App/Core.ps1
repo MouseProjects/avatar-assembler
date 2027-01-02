@@ -1035,30 +1035,78 @@ function Get-SlotLabel([string]$slots) {
     return $t.Substring(0, 1).ToUpperInvariant() + $t.Substring(1)
 }
 
+# The Unity packages inside a zip (name and size), without unpacking it. Remembered while the window is open.
+$script:zipPackages = @{}
+function Get-ZipPackages($file) {
+    $key = "$($file.FullName)|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+    if (-not $script:zipPackages.ContainsKey($key)) {
+        $found = @()
+        try {
+            Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+            $archive = [IO.Compression.ZipFile]::OpenRead($file.FullName)
+            try { $found = @($archive.Entries | Where-Object { $_.Name -like '*.unitypackage' } | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Length = $_.Length } }) }
+            finally { $archive.Dispose() }
+        } catch { }
+        $script:zipPackages[$key] = $found
+    }
+    return $script:zipPackages[$key]
+}
+
+# Packages that only hold textures, materials or a shader are no parts.
+$NotAPart = '(?<![a-z])(psd|textures?|materials?|matpack|shaders?|poiyomi|liltoon)(?![a-z])|テクスチャ|マテリアル'
+
 # The add-ons to offer: ears, tails and so on in the avatar folder, and every package in the extra folders and files.
-# Shaders, textures and outfits are left to their own places. A zip and the package extracted from it are listed once.
+# Shaders, textures and outfits are left to their own places. A zip and the package extracted from it are listed once,
+# also when they have different names. $script:partSourceNotes says why an extra folder or file gives nothing.
 function Get-PartCandidates([string]$assets, [string[]]$extraPaths) {
     $script:marshmallowSkipped = $false   # the window says so when it happens
     $main = if ($assets -and (Test-Path -LiteralPath $assets)) { (Resolve-Path -LiteralPath $assets).ProviderPath.TrimEnd('\', '/') } else { '' }
-    $sources = @(foreach ($p in $extraPaths) { if ($p -and (Test-Path -LiteralPath $p)) { @{ Path = (Resolve-Path -LiteralPath $p).ProviderPath.TrimEnd('\', '/'); Extra = $true } } })
+    $script:partSourceNotes = @{}
+    $sources = @(foreach ($p in $extraPaths) {
+        if (-not $p) { continue }
+        if (Test-Path -LiteralPath $p) { @{ Given = $p; Path = (Resolve-Path -LiteralPath $p).ProviderPath.TrimEnd('\', '/'); Extra = $true } }
+        else { $script:partSourceNotes[$p] = 'not found' }
+    })
     if ($main) { $sources += @{ Path = $main; Extra = $false } }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($src in $sources) {
         $single = Test-Path -LiteralPath $src.Path -PathType Leaf
-        $files = @(Get-ChildItem -LiteralPath $src.Path -Recurse:(-not $single) -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.unitypackage', '.zip' })
+        $all = @(Get-ChildItem -LiteralPath $src.Path -Recurse:(-not $single) -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.unitypackage', '.zip', '.7z', '.rar' })
+        $files = @($all | Where-Object { $_.Extension -in '.unitypackage', '.zip' })
+        $loose = @($files | Where-Object { $_.Extension -eq '.unitypackage' })
         $byStem = [ordered]@{}
+        $marshmallow = $false
         foreach ($f in ($files | Sort-Object FullName)) {
             $rel = if ($single) { $f.Name } else { $f.FullName.Substring($src.Path.Length + 1) }
             # Marshmallow PB (chest physics) is a tool with its own setup, not a part to put on the avatar.
-            if ($f.FullName -match $MarshmallowName) { $script:marshmallowSkipped = $true; continue }
+            if ($f.FullName -match $MarshmallowName) { $script:marshmallowSkipped = $true; $marshmallow = $true; continue }
             $slots = Get-PartSlots $f.BaseName
-            if ($f.BaseName -match '(?<![a-z])(psd|textures?|materials?|matpack|shaders?|poiyomi|liltoon)(?![a-z])|テクスチャ|マテリアル') { continue }
+            if ($f.BaseName -match $NotAPart) { continue }
             # In the avatar folder only recognised parts are offered; its outfits keep going to the outfit list.
             if (-not $src.Extra -and (-not $slots -or $rel -match 'outfit|oufit|clothes|clothing|costume|衣装')) { continue }
-            $item = [pscustomobject]@{ Path = $f.FullName; Name = $f.BaseName; Slots = $slots; Extra = $src.Extra; Single = $single
+            $item = [pscustomobject]@{ Path = $f.FullName; Name = $f.BaseName; Slots = $slots; Extra = $src.Extra; Single = $single; Zips = @()
                 Where = $(if ($single) { Split-Path -Leaf (Split-Path -Parent $f.FullName) } else { @((Split-Path -Leaf $src.Path), (Split-Path -Parent $rel)) -ne '' -join '\' }) }
             $stem = $f.BaseName.ToLowerInvariant() -replace '^\d+\.\s*', ''
-            if (-not $byStem.Contains($stem) -or $f.Extension -eq '.unitypackage') { $byStem[$stem] = $item }
+            $other = $byStem[$stem]
+            if (-not $other) { $byStem[$stem] = $item }
+            elseif ($f.Extension -eq '.unitypackage') { $item.Zips = @($other.Zips) + $other.Path; $byStem[$stem] = $item }
+            else { $other.Zips += $f.FullName }
+        }
+        # A zip whose packages all lie unpacked in the same folders. Names in Japanese zips can be garbled; the size isn't.
+        foreach ($stem in @($byStem.Keys)) {
+            $zip = $byStem[$stem]
+            if ($single -or $zip.Path -notlike '*.zip') { continue }
+            $inside = @(Get-ZipPackages (Get-Item -LiteralPath $zip.Path) | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_.Name) -notmatch $NotAPart })
+            $unpacked = @(foreach ($e in $inside) { $loose | Where-Object { $_.Length -eq $e.Length -and ($_.Name -eq $e.Name -or $e.Name -match '[^\x00-\x7F]') } | Select-Object -First 1 })
+            if (-not $inside.Count -or $unpacked.Count -lt $inside.Count) { continue }
+            $listed = @($byStem.Values | Where-Object { $unpacked.FullName -contains $_.Path })
+            if (-not $listed.Count) { continue }
+            foreach ($l in $listed) { $l.Zips += @($zip.Zips) + $zip.Path }
+            $byStem.Remove($stem)
+        }
+        if ($src.Extra -and -not $byStem.Count) {
+            $packed = @($all | Where-Object { $_.Extension -in '.7z', '.rar' } | ForEach-Object { $_.Extension.ToLowerInvariant() } | Sort-Object -Unique)
+            $script:partSourceNotes[$src.Given] = if ($marshmallow) { 'Marshmallow: use its tick box' } elseif ($packed.Count) { "nothing usable: unpack the $($packed -join ' and ') first" } else { 'no .unitypackage or .zip with a part' }
         }
         foreach ($i in $byStem.Values) { if ($seen.Add($i.Path)) { $i } }
     }
@@ -1068,6 +1116,14 @@ function Get-PartCandidates([string]$assets, [string[]]$extraPaths) {
 function Get-PartChoices {
     if (-not (Test-Path $PartChoicesFile)) { return @() }
     try { return @((Get-Content $PartChoicesFile -Raw -Encoding utf8 | ConvertFrom-Json).choices | Where-Object { $_ }) } catch { return @() }
+}
+# Parts can be added before an avatar folder is picked. Those choices have no avatar yet and go to the first one picked.
+function Move-PartChoices($choices, [string]$avatar) {
+    $waiting = @($choices | Where-Object { -not $_.avatar })
+    if (-not $avatar -or -not $waiting.Count) { return @($choices) }
+    $paths = @($waiting | ForEach-Object { $_.path })
+    @($choices | Where-Object { $_.avatar -and -not ($_.avatar -eq $avatar -and $paths -contains $_.path) })
+    $waiting | ForEach-Object { [pscustomobject]@{ avatar = $avatar; path = $_.path; use = $_.use; slots = $_.slots; mode = $_.mode } }
 }
 function Save-PartChoices($choices) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $PartChoicesFile) | Out-Null
